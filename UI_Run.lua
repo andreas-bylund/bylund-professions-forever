@@ -7,7 +7,7 @@ local UI_Run = {}
 ns.UI_Run = UI_Run
 
 local ROW, GAP, LINES, PER_COLUMN = 40, 14, 8, 3
-local KIND = { buy = "INV_Misc_Coin_01", vendor = "INV_Misc_Bag_08", mail = "INV_Letter_15", fetch = "INV_Letter_15",
+local KIND = { buy = "INV_Misc_Coin_01", vendor = "INV_Misc_Bag_08", mail = "INV_Letter_15", sell = "INV_Misc_Coin_02", fetch = "INV_Letter_15",
   start = "INV_Misc_Book_11", train = "INV_Misc_Book_11", book = "INV_Misc_Book_09", quest = "INV_Misc_Book_09" }
 
 -- ---------------------------------------------------------------- the skill bar
@@ -168,7 +168,7 @@ function UI_Run.Build(page, on)
   local function fillShop(row, e)
     if not e.none then return ns.UI_Plan.FillShop(row, e) end
     row.icon:SetTexture(W.CHECK); row:SetSelected(false); row:SetBadge("", "text")
-    row.title:SetText(L.BTN_ALL); W.Color(row.title, "text"); row.sub:SetText(L.RUN_ALL_SUB); W.Color(row.sub, "muted")
+    row.title:SetText(L.BTN_ALL); W.Color(row.title, "text"); row.sub:SetText(e.at and L.RUN_NEXT_LIST:format(e.at) or L.RUN_ALL_SUB); W.Color(row.sub, "muted")
   end
 
   -- the card: heading and button on top, the lines below in one or two columns
@@ -178,12 +178,13 @@ function UI_Run.Build(page, on)
     if c and c.prof ~= prof then c = nil end
     local b = v.button
     -- the button buys in a buying step, and also when you stand at the seller and the step has no button of its own
-    api.buying = v.buy or c ~= nil or #B.VendorPlan(prof) > 0
+    api.buying = v.buy or c ~= nil
       or (not b and v.index ~= nil and ns.Scan.AHOpen() and #B.Left(prof, "ah") > 0)
     if api.buying then
-      local text, enabled, fn, short = B.Button(prof)
+      local text, enabled, fn, short = B.Button(prof, v.ah)
       b = { text = short or text, on = enabled, click = fn }
     end
+    ns.UseButton.Set(button, b and b.item)
     click, tick, npc = b and b.click, b and b.tick, v.npc
     button:SetShown(b ~= nil)
     if b then button:SetText(b.text); button:SetEnabled(b.on and ns.Scan.Progress() == nil or false) end
@@ -265,7 +266,10 @@ function UI_Run.Build(page, on)
       if n > 0 then buy[#buy + 1] = e; cost = cost + e.cost * n / math.max(1, e.qty) else ready[#ready + 1] = e end
     end
     for _, e in ipairs(r.stock or {}) do ready[#ready + 1] = e end
-    if #buy == 0 then buy[1] = { none = true } end
+    if #buy == 0 then
+      local x = r.rounds and r.rounds[(r.round or 1) + 1]
+      buy[1] = { none = true, at = x and x.from }
+    end
     if api.ready then for _, e in ipairs(ready) do buy[#buy + 1] = e end end
     right.head:SetText(cost > 0 and L.SHOP_LEFT:format(ns.Money(cost)) or L.RUN_LEFT)
     right.hint:SetShown(cost > 0 and lw >= 370)

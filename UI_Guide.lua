@@ -40,6 +40,58 @@ function G.FillLine(b, e, w)
   return h
 end
 
+-- ---------------------------------------------------------------- using an item from a button
+-- The game only lets its own secure button use an item. Such a button may not sit inside our windows, because they could
+-- then not change size in combat. So it is invisible, lies exactly on top of the visible one and follows it.
+local Use = { all = {} }
+ns.UseButton = Use
+local function fight() return InCombatLockdown and InCombatLockdown() end
+local function place(host)
+  local b = host.secure
+  if not b or fight() then return end
+  local x, y = host:GetLeft(), host:GetBottom()
+  if not (host.useItem and host:IsVisible() and x and y) then b:Hide(); b.key = nil return end
+  local s = host:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  local key = ("%d %.1f %.1f %.1f %.1f"):format(host.useItem, x * s, y * s, host:GetWidth() * s, host:GetHeight() * s)
+  if b.key ~= key then
+    b.key = key
+    b:SetAttribute("type", "item"); b:SetAttribute("item", "item:" .. host.useItem)
+    b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x * s, y * s)
+    b:SetSize(host:GetWidth() * s, host:GetHeight() * s)
+  end
+  b:SetFrameStrata(host:GetFrameStrata()); b:SetFrameLevel(host:GetFrameLevel() + 5)
+  b:Show()
+end
+-- item = what a click on host uses, nil = nothing
+function Use.Set(host, item)
+  host.useItem = item
+  if item and not host.secure and not fight() then
+    local b = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
+    host.secure = b
+    Use.all[#Use.all + 1] = host
+    b:RegisterForClicks("AnyUp", "AnyDown")          -- the game acts on one of them, as your settings say
+    for _, s in ipairs({ "OnEnter", "OnLeave" }) do
+      b:HookScript(s, function() local fn = host:GetScript(s); if fn then fn(host) end end)
+    end
+    host:HookScript("OnHide", function() place(host) end)
+    local wait = 0
+    host:HookScript("OnUpdate", function(_, dt)
+      wait = wait + dt
+      if wait >= 0.05 and host.useItem then wait = 0; place(host) end
+    end)
+  end
+  place(host)
+end
+local watch = CreateFrame("Frame")
+for _, e in ipairs({ "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do pcall(watch.RegisterEvent, watch, e) end
+pcall(watch.RegisterEvent, watch, "MERCHANT_SHOW")      -- gone at once: at a vendor the click would sell the item
+watch:SetScript("OnEvent", function(_, e)
+  if e == "MERCHANT_SHOW" then for _, host in ipairs(Use.all) do Use.Set(host, nil) end return end
+  for _, host in ipairs(Use.all) do
+    if e == "PLAYER_REGEN_DISABLED" then if not fight() then host.secure:Hide(); host.secure.key = nil end else place(host) end
+  end
+end)
+
 local function stepRow(f, i)
   local b = CreateFrame("Button", nil, f, "BackdropTemplate")
   b:SetHeight(ROW - 2)
@@ -213,6 +265,7 @@ function G:Refresh()
     card.button:SetHeight(h)
     y = y + h
   end
+  Use.Set(card.button, v.button and v.button.item)
   local text, role = ns.Buy.Status()
   if not (r and v.buy) then text = nil end
   card.message:SetShown(text ~= nil)

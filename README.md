@@ -1,7 +1,7 @@
 # Bylund Professions
 
-Level a profession the cheapest way on WoW: Forever. Choose a profession and the skill you want, scan the auction
-house, and Bylund Professions works out the cheapest route, tells you what it costs, helps you buy everything and then guides
+Level a profession on WoW: Forever without wasting gold or time. Choose a profession and the skill you want, scan the auction
+house, and Bylund Professions works out three routes, from the cheapest to the fastest, tells you what they cost, helps you buy everything and then guides
 you step by step until you are there.
 
 ![A started route: the skill bar, the current step, what comes next and what is left to buy](docs/route-started.png)
@@ -30,7 +30,7 @@ them when you report a problem.
 2. **Scan.** Press *Scan* at the auction house. It prices the recipes first and then the materials.
 3. **Look at the offer.** You see what to pay now, what a vendor gives back for the things you craft, the number of
    crafts and the route. Right-click a recipe you do not want and the route is worked out again.
-4. **Buy.** The buy button takes the shopping list row by row. The first click shows the real price, the second click
+4. **Buy.** You get a shopping list for one part of the route at a time. The buy button takes it row by row. The first click shows the real price, the second click
    pays it. At a vendor, one click buys everything on the list that the vendor sells.
 5. **Follow the guide.** A small box shows the next thing to do: visit the trainer, empty the mailbox, use a recipe,
    craft. Steps tick themselves off.
@@ -45,10 +45,50 @@ Nothing is bought without your click, and a purchase that costs much more than p
 
 Alchemy, Blacksmithing, Cooking, Enchanting, Engineering, First Aid, Leatherworking and Tailoring, up to skill 300.
 
+## Three routes
+
+You get three routes to the same goal and choose with a click. Each one shows its price, the number of crafts and how many
+times you go to the auction house.
+
+- **Balanced** (standard): a bit more gold when it saves a lot of work.
+- **Cheapest:** the least gold, no matter how much work it is.
+- **Fastest:** the least work, even if it costs more gold.
+
+An example with real prices, Tailoring 1 to 150:
+
+| | Cost after selling | Crafts |
+|---|---|---|
+| Cheapest | 3g 75s | 939 |
+| Balanced | 5g 11s | 195 |
+| Fastest | 13g 98s | 161 |
+
+Under *Settings* you choose how much silver the balanced route may spend to save you one craft.
+
+## Two ways to shop
+
+Choose under *Options* or *Settings* before you start the route.
+
+| | In rounds (standard) | All at once |
+|---|---|---|
+| You buy for | about 50 skill points at a time | the whole route, or as much as fits |
+| Extra materials for bad luck | only when they are cheap | yes, a safety margin you choose |
+| Gold up front | less | everything |
+| Bag space | never more than fits | never more than fits: a long route is split |
+| Left in your bags at the end | little | often more |
+| Trips to the auction house | one per round, and a few more if you are unlucky | the fewest |
+
+**In rounds** counts again before every round: your skill, what is left in your bags and how lucky you have been. You choose
+how many points a round is, from 10 to 100. **All at once** fits when you want to do all the shopping first and then only craft.
+
+## Selling what you make
+
+After each round the guide has a step for selling what you have made, and at any vendor the button in the guide sells it with
+one click. It only sells what the route has made, never something you had before or something a later step needs. To keep
+the items or put them on the auction house, click the next step instead.
+
 ## Yellow and green recipes
 
-They do not always give a skill point. Bylund Professions counts the extra crafts this should take, and the shopping list has a
-safety margin. If the materials still run out, the guide tells you how many more to buy. The Legacy perk *Working
+They do not always give a skill point. Bylund Professions counts the extra crafts this should take. If the materials still run out, the guide tells you how many more to buy. The Legacy perk *Working
 Overtime* is included. The game does not publish the exact chance, so Bylund Professions estimates it: it falls evenly from
 100% at yellow to 0% at grey.
 
@@ -67,7 +107,7 @@ count your other characters too. It covers characters of the same faction and ru
 
 Under *Settings* you can choose how Bylund Professions looks: *Match my UI*, the standard *Blizzard* windows, *Adventure Guide*,
 *Profession colors*, or the flat *Modern dark*, *Midnight blue* and *Slate gray* with an accent color of your choice.
-The size of the window and the guide, the price limit and the safety margin are there too.
+The size of the window and the guide, and the price limit, are there too.
 
 ## Commands
 

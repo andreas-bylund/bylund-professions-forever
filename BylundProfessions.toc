@@ -2,7 +2,7 @@
 ## Title: Bylund Professions
 ## Notes: Level a profession the cheapest way: scan, plan, buy, and follow the guide. /bprof
 ## Author: Andreas Bylund
-## Version: 2.7.5
+## Version: 2.8.0
 ## X-License: GPL-3.0-or-later
 ## X-Category: Professions
 ## X-Website: https://bylundgg.com/addons/bylund-professions

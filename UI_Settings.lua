@@ -99,13 +99,16 @@ function UI_Settings.Build(page)
     function(v) S.guideAlpha = v / 100; changed() end)
   api.reopen = check(guide, L.SET_REOPEN, L.SET_REOPEN_TIP, function() return S.reopen end, function(on) S.reopen = on end)
 
-  local buying = group(right, L.SET_BUYING, 5, guide)
+  local buying = group(right, L.SET_BUYING, 7, guide)
   local function replan() ns.Debounce("SettingsPlan", 0.4, function() ns.Planner.Dirty(); ns:Fire("PlanChanged") end) end
+  api.mode = select(buying, L.SET_MODE, L.SET_MODE_TIP, options({ "rounds", "once" }, "MODE_"), function() return S.mode end,
+    function(v) S.mode = v; replan(); api.Refresh() end)
+  api.round = slider(buying, L.SET_ROUND, L.SET_ROUND_TIP, 10, 100, "%d", function() return S.round end, function(v) S.round = v; replan() end)
+  api.margin = slider(buying, L.SET_MARGIN, L.SET_MARGIN_TIP, 60, 99, "%d%%", function() return S.margin end, function(v) S.margin = v; replan() end)
   api.vendor = select(buying, L.SET_VENDOR, L.SET_VENDOR_TIP, options({ "worth", "cheapest", "never" }, "VENDOR_"), function() return S.vendor end,
     function(v) S.vendor = v; replan(); api.Refresh() end)
   api.trip = slider(buying, L.SET_TRIP, L.SET_TRIP_TIP, 1, 50, "%dg", function() return S.trip end, function(v) S.trip = v; replan() end)
   api.maxOver = slider(buying, L.SET_OVER, L.SET_OVER_TIP, 0, 50, "%d%%", function() return S.maxOver end, function(v) S.maxOver = v end)
-  api.margin = slider(buying, L.SET_MARGIN, L.SET_MARGIN_TIP, 60, 99, "%d%%", function() return S.margin end, function(v) S.margin = v; replan() end)
   api.timeCost = slider(buying, L.SET_TIME, L.SET_TIME_TIP, 1, 50, "%ds", function() return S.timeCost end, function(v) S.timeCost = v; replan() end)
 
   -- the row with the Reload button only takes room when it is needed
@@ -124,6 +127,9 @@ function UI_Settings.Build(page)
   function api.Refresh()
     for _, fn in ipairs(api.refresh) do fn() end
     api.accent:SetEnabled(Looks.HasAccent()); api.accent:SetAlpha(Looks.HasAccent() and 1 or 0.45)
+    local rounds = S.mode == "rounds"
+    api.round:SetEnabled(rounds); api.round:SetAlpha(rounds and 1 or 0.45)
+    api.margin:SetEnabled(not rounds); api.margin:SetAlpha(rounds and 0.45 or 1)
     api.trip:SetEnabled(S.vendor == "worth"); api.trip:SetAlpha(S.vendor == "worth" and 1 or 0.45)
     local need = Looks.NeedsReload() or ns.UI.testTab ~= (S.debug and true or false)
     api.reload:SetShown(need); api.reloadText:SetShown(need)

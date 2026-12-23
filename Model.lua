@@ -15,6 +15,9 @@ local ADDON, ns = ...
 --   ranks = { { cap, skill, level, cost, name }, ... }
 --   timeCost    copper your time is worth per craft: 0 = cheapest, higher = fewer crafts
 --   confidence  probability that the shopping list is enough, per craft step (0.9)
+--   stopCost    copper that one more recipe to learn counts as: another errand (chooses the route, never shown as a cost)
+--   round       skill points per round of shopping (nil = as much as possible at once)
+--   slots       bag slots the materials of one round may take (nil = no limit), stack(item) = how many fit in one slot
 -- }
 -- plan = {
 --   steps  = { { kind = "rank", rank, cost, at } | { kind = "learn", recipe, cost, at }
@@ -23,6 +26,9 @@ local ADDON, ns = ...
 --   crafts, matCost, feeCost, rankCost, pay (the sum), back (vendor value of what is left over), net,
 --   buy      = { { item, qty, cost, short }, ... } for the expected number of crafts
 --   safeBuy, safePay = the same list with a margin
+--   rounds   = { { from, to, buy }, ... } with ctx.round, or when the bags do not hold everything: buy = what that part of
+--              the route needs. With ctx.round a margin only where it is cheap (Model.Spare), otherwise the usual margin.
+--              Every step has .round, its number in the list.
 --   unpriced = { item, ... } materials without a price that rule out recipes
 -- }
 local Model = {}
@@ -32,6 +38,7 @@ Model.CONFIDENCE = 0.9
 Model.PRICE_ROUNDS = 5      -- rounds of recalculating the price along the AH ladders
 Model.MERGE_POINTS = 6      -- steps shorter than this are merged with a neighbour if it is cheap
 Model.MERGE_SLACK = 0.01    -- how much more expensive the whole route may get per merge
+Model.SPARE = 10000         -- copper: what the margin of a craft step may cost when you shop in rounds
 local SUB_DEPTH = 4
 local GAP = 1e12            -- the "cost" of a skill point that no recipe gives
 local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
@@ -89,6 +96,14 @@ function Model.SafeCrafts(rec, a, b, conf)
     end
   end
   return k
+end
+
+-- Shopping in rounds: extra crafts to buy for, so cheap materials do not cost you a trip. e = expected crafts, cost = the
+-- materials of one craft in copper (nil = unknown: nothing extra).
+function Model.Spare(rec, a, b, e, cost)
+  if not cost or b <= a then return 0 end
+  local safe = Model.SafeCrafts(rec, a, b, Model.CONFIDENCE) or e
+  return max(0, min(safe - e, floor(Model.SPARE / max(1, cost))))
 end
 
 -- expected skill after n crafts from skill s (an integer), never above lim
@@ -153,6 +168,10 @@ craftCost = function(P, rec, s, depth, stack)
   return total
 end
 
+-- Set by the caller to share the time with the game: called often, may yield if the plan runs in a coroutine.
+Model.tick = nil
+local function breathe() if Model.tick then Model.tick() end end
+
 -- ---------------------------------------------------------------- choosing recipes
 -- eff[rec][s] = cost of the point s -> s+1. open = the set of recipes in use. The problem: choose open so that the
 -- sum of the cheapest recipe per point + the fees for open is as small as possible (facility location).
@@ -160,6 +179,7 @@ end
 local function choose(cands, eff, s0, s1)
   local open, best, own, second = {}, {}, {}, {}
   local function rebuild()
+    breathe()
     for s = s0, s1 - 1 do best[s], own[s], second[s] = GAP, false, GAP end
     for _, r in ipairs(cands) do
       if open[r] then
@@ -180,6 +200,7 @@ local function choose(cands, eff, s0, s1)
     return t
   end
   local function gainOf(r)
+    breathe()
     local e, g = eff[r], r.learned and 0 or -r.fee
     for s = e.a, e.b do
       local v = e[s]
@@ -293,11 +314,49 @@ end
 Model._choose = choose
 
 -- ---------------------------------------------------------------- simulating the route
--- Walks through the route with stock in hand: buying, intermediates, fees, surplus. safe = the shopping list's margin.
-local function simulate(P, own, s0, s1, conf)
+-- { [item] = count } -> { { item, qty, cost, short } } with the dearest first, and the sum
+local function shopList(ctx, bought)
+  local list, sum = {}, 0
+  for item, q in pairs(bought) do
+    q = ceil(q - 1e-9)
+    local c, short = ctx.cost(item, q)
+    list[#list + 1] = { item = item, qty = q, cost = c or 0, short = short and short > 0 and short or nil }
+    sum = sum + (c or 0)
+  end
+  table.sort(list, function(a, b) if a.cost ~= b.cost then return a.cost > b.cost end return a.item < b.item end)
+  return list, sum
+end
+
+-- the number of the round that skill s belongs to. rounds = the skills where a new round starts.
+function Model.RoundAt(rounds, s)
+  local n = 1
+  for _, at in ipairs(rounds or {}) do if s >= at then n = n + 1 end end
+  return n
+end
+
+-- Where the rounds start: about size points apart, moved a little to where the route changes recipe or rank anyway.
+-- The last round may be up to half as long again, so it never ends with a tiny one.
+local function splitRounds(P, own, s0, s1, size)
+  local list, at = {}, s0
+  while s1 - at > size * 1.5 do
+    local want, best = at + size, nil
+    local slack = floor(size * 0.2)
+    for s = want - slack, want + slack do
+      if s > at and s < s1 and (own[s] ~= own[s - 1] or P.breaks[s]) and (not best or math.abs(s - want) < math.abs(best - want)) then best = s end
+    end
+    at = best or want
+    list[#list + 1] = at
+  end
+  return list
+end
+
+-- Walks through the route with stock in hand: buying, intermediates, fees, surplus. conf = the shopping list's margin,
+-- spare = true: the margin of the rounds instead.
+local function simulate(P, own, s0, s1, conf, spare)
   local ctx = P.ctx
   local steps, avail, bought, made, learned = {}, {}, {}, {}, {}
-  local out = { steps = steps, crafts = 0, feeCost = 0, trips = 0, demand = {} }
+  local out = { steps = steps, crafts = 0, feeCost = 0, trips = 0, demand = {}, perRound = {} }
+  local round = 1
   local function stock(view, item)
     local v = view[item]
     if v == nil then v = avail[item]; if v == nil then v = ctx.have(item) or 0; avail[item] = v end end
@@ -330,7 +389,7 @@ local function simulate(P, own, s0, s1, conf)
     learned[rec] = true
     local trip = rec.trip or 0
     out.feeCost, out.trips = out.feeCost + rec.fee - trip, out.trips + trip
-    steps[#steps + 1] = { kind = "learn", recipe = rec, cost = rec.fee - trip, at = s }
+    steps[#steps + 1] = { kind = "learn", recipe = rec, cost = rec.fee - trip, at = s, round = round }
   end
   local function try(rec, n, s, to)      -- skill after the intermediates for n crafts are made
     local view, subs, buys = {}, {}, { want = {} }
@@ -347,13 +406,16 @@ local function simulate(P, own, s0, s1, conf)
     if a >= b then return 0 end
     if conf then return Model.SafeCrafts(rec, a, b, conf) end
     local e = Model.Expected(rec, a, b)
-    return e and ceil(e - 1e-9)
+    e = e and ceil(e - 1e-9)
+    return e and spare and e + Model.Spare(rec, a, b, e, craftCost(P, rec, a)) or e
   end
 
   local s = s0
   while s < s1 do
     local rec = own[s]
     if not rec then break end
+    breathe()
+    round = Model.RoundAt(P.rounds, s)
     local to = s + 1
     while to < s1 and own[to] == rec and not P.breaks[to] do to = to + 1 end   -- a new step at every rank cap
     local full = craftsFrom(rec, s, to)
@@ -369,7 +431,7 @@ local function simulate(P, own, s0, s1, conf)
     learn(rec, s)
     for _, sub in ipairs(subs) do
       learn(sub.rec, s)
-      steps[#steps + 1] = { kind = "sub", recipe = sub.rec, crafts = sub.n, item = sub.item, at = sub.at, to = sub.to }
+      steps[#steps + 1] = { kind = "sub", recipe = sub.rec, crafts = sub.n, item = sub.item, at = sub.at, to = sub.to, round = round }
       out.crafts = out.crafts + sub.n
     end
     for item, q in pairs(buys.want) do
@@ -377,10 +439,12 @@ local function simulate(P, own, s0, s1, conf)
       table.insert(out.demand[item], { s, q })
     end
     buys.want = nil
-    for item, q in pairs(buys) do bought[item] = (bought[item] or 0) + q end
+    local part = out.perRound[round] or {}
+    out.perRound[round] = part
+    for item, q in pairs(buys) do bought[item] = (bought[item] or 0) + q; part[item] = (part[item] or 0) + q end
     for item, v in pairs(view) do avail[item] = v end
     if lo > 0 then
-      steps[#steps + 1] = { kind = "craft", recipe = rec, from = at, to = to, crafts = lo }
+      steps[#steps + 1] = { kind = "craft", recipe = rec, from = at, to = to, crafts = lo, round = round }
       out.crafts = out.crafts + lo
       if rec.out then
         avail[rec.out] = stock(avail, rec.out) + lo * (rec.q or 1)
@@ -392,14 +456,7 @@ local function simulate(P, own, s0, s1, conf)
   end
   out.reached = s
 
-  out.buy, out.matCost = {}, 0
-  for item, q in pairs(bought) do
-    q = ceil(q - 1e-9)
-    local c, short = ctx.cost(item, q)
-    out.buy[#out.buy + 1] = { item = item, qty = q, cost = c or 0, short = short and short > 0 and short or nil }
-    out.matCost = out.matCost + (c or 0)
-  end
-  table.sort(out.buy, function(a, b) if a.cost ~= b.cost then return a.cost > b.cost end return a.item < b.item end)
+  out.buy, out.matCost = shopList(ctx, bought)
   out.back = 0
   for item in pairs(made) do
     local left = (avail[item] or 0) - (ctx.have(item) or 0)
@@ -407,6 +464,63 @@ local function simulate(P, own, s0, s1, conf)
   end
   out.score = out.matCost + out.feeCost + out.trips - out.back + out.crafts * (ctx.timeCost or 0)
   return out
+end
+
+-- More rounds where the materials of one do not fit in the bags. starts is changed in place.
+local function fitBags(P, own, s0, s1, starts, conf)
+  local ctx = P.ctx
+  local function used(to, k)
+    local n, sim = 0, simulate(P, own, s0, to, conf, true)
+    for _, st in ipairs(sim.steps) do      -- the recipes you buy take a slot each
+      if st.kind == "learn" and st.round == k and (st.recipe.src == "ah" or st.recipe.src == "vendor") then n = n + 1 end
+    end
+    for item, q in pairs(sim.perRound[k] or {}) do
+      n = n + ceil(q / max(1, ctx.stack and ctx.stack(item) or 20) - 1e-9)
+    end
+    return n
+  end
+  local k = 1
+  while k <= #starts + 1 and k <= 60 do
+    local from, to = starts[k - 1] or s0, starts[k] or s1
+    local n = to - from > 1 and used(to, k) or 0
+    if n > ctx.slots then
+      local limit = min(ctx.slots, ceil(n / ceil(n / ctx.slots) * 1.1))      -- even parts, not a full one and a scrap
+      local lo, hi = from + 1, to - 1
+      while lo < hi do
+        local mid = ceil((lo + hi) / 2)
+        if used(mid, k) <= limit then lo = mid else hi = mid - 1 end
+      end
+      for s = lo, from + ceil((lo - from) * 0.7), -1 do      -- rather where the recipe changes
+        if s > from and own[s] ~= own[s - 1] then lo = s break end
+      end
+      table.insert(starts, k, lo)
+      P.breaks[lo] = true
+    end
+    k = k + 1
+  end
+end
+
+-- A recipe that is crafted for skill and then again as an intermediate, with only something to learn in between, becomes one
+-- step: 5 bolts, the trainer, 47 more bolts -> 52 bolts, the trainer.
+local function joinSubs(steps)
+  local i = 1
+  while i <= #steps do
+    local a = steps[i]
+    if a.kind == "craft" then
+      local n = i + 1
+      while steps[n] and steps[n].kind == "learn" and steps[n].round == a.round do n = n + 1 end
+      local b = steps[n]
+      if b and b.kind == "sub" and b.recipe == a.recipe and b.round == a.round then
+        local safe = Model.SafeCrafts(a.recipe, a.from, a.to, 0.98)
+        if safe and safe <= a.crafts + b.crafts then
+          table.remove(steps, n)
+          b.crafts, b.at = a.crafts + b.crafts, a.from
+          steps[i] = b
+        end
+      end
+    end
+    i = i + 1
+  end
 end
 
 -- ---------------------------------------------------------------- the plan
@@ -456,6 +570,11 @@ function Model.Plan(ctx)
   local list = {}
   for id, r in pairs(ctx.recipes) do r.id = r.id or id; if r.learned or r.fee then list[#list + 1] = r end end
   table.sort(list, function(a, b) return a.id < b.id end)
+  if ctx.stopCost then
+    for _, r in ipairs(list) do
+      if not r.learned and r.src ~= "auto" then r.fee, r.trip = r.fee + ctx.stopCost, (r.trip or 0) + ctx.stopCost end
+    end
+  end
 
   -- ranks: how far is it possible to get?
   local s0, s1, cap = ctx.skill, ctx.target, ctx.cap or ctx.target
@@ -469,7 +588,8 @@ function Model.Plan(ctx)
       s1 = cap
       break
     end
-    rankAt[#rankAt + 1] = { at = max(cap, s0), rank = nxt }
+    -- learned as soon as the skill allows it, not first at the cap: otherwise crafts are wasted at the cap
+    rankAt[#rankAt + 1] = { at = max(min(nxt.skill or cap, cap), s0), last = max(cap, s0), rank = nxt }
     plan.rankCost = plan.rankCost + (nxt.cost or 0)
     cap = nxt.cap
   end
@@ -588,6 +708,29 @@ function Model.Plan(ctx)
       end
     end
     bestOwn, best = merge(P, bestEff, bestOwn, best, s0, s1)
+    -- a rank waits a few points if the route changes recipe there anyway
+    P.breaks = {}
+    for _, ra in ipairs(rankAt) do
+      for s = ra.at, min(ra.at + 10, ra.last) do
+        if s == s0 or bestOwn[s] ~= bestOwn[s - 1] then ra.at = s break end
+      end
+      P.breaks[ra.at] = true
+    end
+    best = simulate(P, bestOwn, s0, s1)
+    local starts = ctx.round and splitRounds(P, bestOwn, s0, best.reached, ctx.round) or {}
+    local margin = not ctx.round and (ctx.confidence or Model.CONFIDENCE) or nil
+    P.rounds = starts
+    for _, at in ipairs(starts) do P.breaks[at] = true end
+    if ctx.slots then fitBags(P, bestOwn, s0, best.reached, starts, margin) end
+    if ctx.round or #starts > 0 then
+      best = simulate(P, bestOwn, s0, s1)
+      local lists = simulate(P, bestOwn, s0, s1, margin, true).perRound
+      plan.rounds = {}
+      for i = 1, #starts + 1 do
+        plan.rounds[i] = { from = starts[i - 1] or s0, to = starts[i] or best.reached, buy = (shopList(ctx, lists[i] or {})) }
+      end
+    end
+    joinSubs(best.steps)
     for k, v in pairs(best) do plan[k] = v end
     local safe = simulate(P, bestOwn, s0, s1, ctx.confidence or Model.CONFIDENCE)
     plan.safeBuy, plan.safePay = safe.buy, safe.matCost + safe.feeCost + plan.rankCost
@@ -609,7 +752,8 @@ function Model.Plan(ctx)
       for i, st in ipairs(plan.steps) do
         if (st.at or st.from) >= ra.at then pos = i break end
       end
-      table.insert(plan.steps, pos, { kind = "rank", rank = ra.rank, cost = ra.rank.cost or 0, at = ra.at })
+      table.insert(plan.steps, pos, { kind = "rank", rank = ra.rank, cost = ra.rank.cost or 0, at = ra.at,
+        round = Model.RoundAt(P.rounds, max(s0, ra.at - 1)) })      -- before the shopping of a round that starts there
       plan.rankCost = plan.rankCost + (ra.rank.cost or 0)
     end
   end

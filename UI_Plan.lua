@@ -87,6 +87,12 @@ local function fillStep(row, st, res)
 end
 
 local function fillShop(row, e)
+  if e.more then                                     -- the rounds after this one
+    row.icon:SetTexture(ns.ICON); row:SetSelected(false); row:SetBadge("", "text")
+    row.title:SetText(e.more == 1 and L.ROUND_MORE_ONE or L.ROUND_MORE:format(e.more)); W.Color(row.title, "dim")
+    row.sub:SetText(L.RUN_NEXT_LIST:format(e.at)); W.Color(row.sub, "muted")
+    return
+  end
   if e.have then                                     -- what you already have
     local n = ns.Items[e.item] and ns.Items[e.item].n or W.ItemName(e.item)
     row.icon:SetTexture(W.ItemIcon(e.item)); row.tipItem = e.item
@@ -178,8 +184,11 @@ function UI_Plan.Build(host)
   local slider = Slider(bar, function(v)
     box:SetValue(v)
     dragging = v
-    ns.Debounce("PlanDrag", 0.25, function() local t = dragging; dragging = nil; if t then P.SetTarget(t) end end)
+    page.stale(true)
   end)
+  -- the route is worked out when you let go: doing it during the drag makes the slider stutter
+  local function drop() local t = dragging; dragging = nil; page.stale(false); if t then P.SetTarget(t) end end
+  slider:HookScript("OnMouseUp", drop); slider:HookScript("OnHide", drop)
   slider:SetPoint("LEFT", goal, "RIGHT", 10, 0)
   slider:SetPoint("RIGHT", box, "LEFT", -14, 0)
 
@@ -191,9 +200,12 @@ function UI_Plan.Build(host)
     local id, S = P.Prof(), ns.db.settings
     local list = { { header = true, text = L.OPT_ROUTE } }
     local function add(e) list[#list + 1] = e end
-    add({ text = L.FEWER, checked = P.Fewer(), onClick = function() P.SetFewer(not P.Fewer()) end })
     if ns.Stash.Available() then add({ text = L.ALTS, checked = ns.Stash.On(), onClick = function() ns.Stash.Set(not ns.Stash.On()) end })
     else add({ header = true, text = L.ALTS_NONE }) end
+    add({ separator = true }); add({ header = true, text = L.SET_MODE })
+    for _, k in ipairs({ "rounds", "once" }) do
+      add({ text = L["MODE_" .. k], checked = S.mode == k, onClick = function() S.mode = k; P.Dirty(); ns:Fire("PlanChanged") end })
+    end
     add({ separator = true }); add({ header = true, text = L.SET_VENDOR })
     for _, k in ipairs({ "worth", "cheapest", "never" }) do
       add({ text = L["VENDOR_" .. k], checked = S.vendor == k, onClick = function() S.vendor = k; P.Dirty(); ns:Fire("PlanChanged") end })
@@ -204,7 +216,7 @@ function UI_Plan.Build(host)
       for _, b in ipairs(out) do add({ text = b.name, onClick = function() P.Block(id, b.id, false) end }) end
       add({ text = L.BLOCKED_ALL, onClick = function() P.UnblockAll(id) end })
     end
-    return list, (P.Fewer() and 1 or 0) + (ns.Stash.Available() and ns.Stash.On() and 1 or 0) + (S.vendor ~= "worth" and 1 or 0) + (#out > 0 and 1 or 0)
+    return list, (ns.Stash.Available() and ns.Stash.On() and 1 or 0) + (S.vendor ~= "worth" and 1 or 0) + (S.mode ~= "rounds" and 1 or 0) + (#out > 0 and 1 or 0)
   end
   local options = W.GoldButton(opts, L.OPTIONS, 110, 22, nil)
   options:SetPoint("RIGHT", 0, 0)
@@ -213,8 +225,7 @@ function UI_Plan.Build(host)
     W.ShowPopup(self, (api.Options()), 240)
   end)
   W.Tooltip(options, L.OPTIONS, function()
-    return table.concat({ L.FEWER .. ": " .. L.FEWER_TIP:format(ns.db.settings.timeCost),
-      L.ALTS .. ": " .. (ns.Stash.Available() and L.ALTS_TIP or L.ALTS_TIP_NONE), L.SET_VENDOR .. ": " .. L.SET_VENDOR_TIP }, "\n\n")
+    return table.concat({ L.ALTS .. ": " .. (ns.Stash.Available() and L.ALTS_TIP or L.ALTS_TIP_NONE), L.SET_MODE .. ": " .. L.SET_MODE_TIP, L.SET_VENDOR .. ": " .. L.SET_VENDOR_TIP }, "\n\n")
   end, "ANCHOR_LEFT")
   local status = W.Label(opts, "", "GameFontHighlight", "muted")
   status:SetPoint("LEFT", 2, 0); status:SetPoint("RIGHT", options, "LEFT", -10, 0)
@@ -223,21 +234,29 @@ function UI_Plan.Build(host)
   hover:SetPoint("TOPLEFT", 0, 0); hover:SetPoint("BOTTOMRIGHT", options, "BOTTOMLEFT", -10, 0)
   W.Tooltip(hover, nil, function() return status:GetText() end, "ANCHOR_BOTTOMLEFT")
 
-  -- the sum: the net cost is the figure the route is chosen by, the rest explains it
+  -- the three routes: price on the right, work below the name. A click chooses.
+  local styles, CARD_H = {}, 46
+  for i, k in ipairs(P.STYLES) do
+    local c = W.ListRow(page, CARD_H)
+    c.icon:SetTexture("Interface\\Icons\\" .. ({ cheapest = "INV_Misc_Coin_01", balanced = "INV_Misc_PocketWatch_01", fastest = "Ability_Rogue_Sprint" })[k])
+    c.title:SetText(L["STYLE_" .. k])
+    c.badge:SetWidth(84); c.badge:ClearAllPoints(); c.badge:SetPoint("RIGHT", -10, 8)      -- the line below may use the whole width
+    c.title:ClearAllPoints(); c.title:SetPoint("LEFT", c.icon, "RIGHT", 9, 8); c.title:SetPoint("RIGHT", c, "RIGHT", -98, 8)
+    c.sub:ClearAllPoints(); c.sub:SetPoint("LEFT", c.icon, "RIGHT", 9, -8); c.sub:SetPoint("RIGHT", c, "RIGHT", -8, -8)
+    c:SetScript("OnClick", function() if ns.Scan.Progress() == nil then P.SetStyle(k) end end)
+    W.Tooltip(c, L["STYLE_" .. k], function() return L["STYLE_" .. k .. "_TIP"] .. "\n\n" .. L.STYLE_PRICE end, "ANCHOR_BOTTOMLEFT")
+    styles[i], c.style = c, k
+  end
+
+  -- the sum explains the price of the chosen one
   local sum = W.Panel(page, "row", 10, 2)
-  sum:SetPoint("TOPLEFT", opts, "BOTTOMLEFT", 0, -6); sum:SetPoint("TOPRIGHT", opts, "BOTTOMRIGHT", 0, -6); sum:SetHeight(56)
-  sum.caption = W.Label(sum, L.NET, "GameFontHighlightSmall", "muted")
-  sum.caption:SetPoint("TOPLEFT", 14, -10)
-  sum.net = W.Label(sum, "", "GameFontNormalLarge", "text")
-  sum.net:SetPoint("TOPLEFT", sum.caption, "BOTTOMLEFT", 0, -4)
+  sum:SetPoint("TOPLEFT", opts, "BOTTOMLEFT", 0, -CARD_H - 12); sum:SetPoint("TOPRIGHT", opts, "BOTTOMRIGHT", 0, -CARD_H - 12); sum:SetHeight(28)
   sum.line = W.Label(sum, "", "GameFontHighlight", "text")
-  sum.line:SetPoint("TOPLEFT", 170, -9); sum.line:SetPoint("TOPRIGHT", -14, -9); sum.line:SetWordWrap(false)
-  local detail = W.Label(sum, "", "GameFontHighlightSmall", "muted")
-  detail:SetPoint("TOPLEFT", 170, -29); detail:SetPoint("TOPRIGHT", -14, -29)
-  detail:SetWordWrap(false)
+  sum.line:SetPoint("LEFT", 14, 0); sum.line:SetPoint("RIGHT", -14, 0); sum.line:SetWordWrap(false)
+  local detail = ""
   W.Tooltip(sum, L.NET, function()
     local b = ns.Skillup.Bonus()
-    return table.concat({ L.NET_TIP, L.PAY .. ": " .. L.PAY_TIP, L.BACK .. ": " .. L.BACK_TIP,
+    return table.concat({ detail, L.NET_TIP, L.PAY .. ": " .. L.PAY_TIP, L.BACK .. ": " .. L.BACK_TIP,
       L.CRAFTS .. ": " .. L.CRAFTS_TIP .. (b > 0 and " " .. L.CRAFTS_TIP_WO:format(math.floor(b * 100 + 0.5)) or "") }, "\n\n")
   end, "ANCHOR_BOTTOMLEFT")
 
@@ -298,16 +317,23 @@ function UI_Plan.Build(host)
   end })
   route:SetPoint("TOPLEFT", 0, -22); route:SetPoint("BOTTOMRIGHT", 0, -4)
   local shop = W.VirtualList(right, ROW, { onClick = function(e, _, button)
-    if button == "LeftButton" and not e.have and not ns.Buy.AtMerchant() then ns.Buy.Click(P.Prof(), e) end
+    if button == "LeftButton" and not e.have and not e.more and not ns.Buy.AtMerchant() then ns.Buy.Click(P.Prof(), e) end
   end })
   shop:SetPoint("TOPLEFT", 0, -22); shop:SetPoint("BOTTOMRIGHT", 0, -4)
   local empty = W.Label(page, "", "GameFontHighlight", "muted", "CENTER")
   empty:SetPoint("TOPLEFT", sum, "BOTTOMLEFT", 40, -60); empty:SetPoint("TOPRIGHT", sum, "BOTTOMRIGHT", -40, -60)
   empty:SetWordWrap(true)
 
+  -- while the goal is being moved the figures are for the old goal: faded
+  function page.stale(on) for _, x in ipairs({ sum, left, right, styles[1], styles[2], styles[3] }) do x:SetAlpha(on and 0.4 or 1) end end
+
   local function layout()
     local w = page:GetWidth() or 0
     if w <= 0 then return end
+    local cw = math.floor((w - 16) / 3)
+    for i, c in ipairs(styles) do
+      c:ClearAllPoints(); c:SetPoint("TOPLEFT", opts, "BOTTOMLEFT", (i - 1) * (cw + 8), -6); c:SetSize(cw, CARD_H)
+    end
     local lw = math.floor((w - 14) * 0.54)
     left:SetWidth(lw)
     local bw = w - 14 - lw
@@ -356,21 +382,32 @@ function UI_Plan.Build(host)
     guide:SetEnabled(not busy)
     sum:SetShown(any); left:SetShown(any); right:SetShown(any)
     empty:SetText(any and "" or (res.state == "noscan" and L.EMPTY_NOSCAN:format(res.name)) or (res.state == "done" and "") or (fresh and L.EMPTY_FRESH) or L.EMPTY_NOROUTE)
+    for _, c in ipairs(styles) do c:SetShown(any) end
     if not any then return end
+    P.Compare(res)
+    for _, c in ipairs(styles) do
+      local x, on = res.alts and res.alts[c.style] or c.style == res.style and plan or nil, c.style == res.style
+      local trips = x and P.Trips(x)
+      c:SetSelected(on); W.Color(c.title, on and "title" or "text")
+      c.sub:SetText(x and (trips == 1 and L.STYLE_SUB_ONE or L.STYLE_SUB):format(x.crafts, trips) or L.STYLE_WAIT); W.Color(c.sub, "muted")
+      c:SetBadge(x and ns.Money(x.net) or "", on and "title" or "text")
+    end
     local text2, enabled, click = ns.Buy.Button(res.prof)
     buy:SetText(text2); buy:SetEnabled(enabled and not busy); buyClick = click
     local nb, b = #P.Blocked(res.prof), ns.Skillup.Bonus()
     routeNote:SetText(nb > 0 and L.BLOCKED:format(nb) or L.ROUTE_HINT)
-    sum.net:SetText(ns.Money(plan.net))
     sum.line:SetText(L.SUM_LINE:format(ns.Money(plan.pay), ns.Money(plan.back), plan.crafts))
-    detail:SetText(L.DETAIL:format(ns.Money(plan.matCost), ns.Money(plan.feeCost), ns.Money(plan.rankCost))
-      .. (b > 0 and L.DETAIL_WO:format(math.floor(b * 100 + 0.5)) or ""))
+    detail = L.DETAIL:format(ns.Money(plan.matCost), ns.Money(plan.feeCost), ns.Money(plan.rankCost))
+      .. (b > 0 and L.DETAIL_WO:format(math.floor(b * 100 + 0.5)) or "")
     if shownFor ~= res.prof then route.offset, shop.offset, shownFor = 0, 0, res.prof end
     local rows, total = {}, 0
     for _, e in ipairs(res.shop) do rows[#rows + 1] = e; total = total + e.cost end
+    local rounds = plan.rounds
+    if rounds and #rounds > 1 then rows[#rows + 1] = { more = #rounds - 1, at = rounds[2].from } end
     for _, e in ipairs(res.stock or {}) do rows[#rows + 1] = e end
     shop:Render(rows, fillShop)
-    shopNote:SetText(L.SHOP_TOTAL:format(ns.Money(total)))
+    shopNote:SetText(rounds and #rounds > 1 and L.SHOP_ROUND:format(1, #rounds, ns.Money(total))
+      or (rounds and L.SHOP_SUM or L.SHOP_TOTAL):format(ns.Money(total)))
     local steps = {}
     if not res.learned then steps[1] = { kind = "start" } end
     for _, st in ipairs(plan.steps) do steps[#steps + 1] = st end
@@ -380,5 +417,6 @@ function UI_Plan.Build(host)
   api.prof, api.box, api.slider, api.scan, api.options = prof, box, slider, scan, options
   api.start, api.startPage, api.planPage, api.runPage, api.run = start, startPage, page, runPage, run
   api.route, api.shop, api.sum, api.status, api.empty, api.shopNote = route, shop, sum, status, empty, shopNote
+  api.styles = styles
   return api
 end

@@ -68,11 +68,33 @@ local long = function() return { [1] = { y = 300, x = 310, r = { { 100, 1 } }, l
 p = M.Plan(ctxOf({ skill = 60, cap = 75, target = 160, level = 60, ranks = ranks, recipes = long() }, { [100] = 1 }))
 check(p.reached == 160 and p.rankCost == 5500 and p.pay == 5600, "both ranks paid: " .. p.pay)
 local i1 = has(p, "rank")
-check(i1 and p.steps[i1].at == 75 and p.steps[i1 - 1].to == 75 and p.steps[i1 + 1].from == 75, "craft step is split at the rank cap")
+check(i1 and i1 == 1 or p.steps[i1].at == 60, "a rank is learned as soon as the skill allows it")
+local e1 for i, s in ipairs(p.steps) do if s.kind == "rank" and s.rank.name == "E" then e1 = i end end
+check(p.steps[e1].at == 125 and p.steps[e1 - 1].to == 125 and p.steps[e1 + 1].from == 125, "and the craft step is split there")
 p = M.Plan(ctxOf({ skill = 60, cap = 75, target = 160, level = 15, ranks = ranks, recipes = long() }, { [100] = 1 }))
 check(p.stopped == "level" and p.reached == 150 and p.stoppedRank.name == "E" and p.rankCost == 500, "level blocks expert")
 p = M.Plan(ctxOf({ skill = 75, cap = 75, target = 80, level = 60, ranks = ranks, recipes = long() }, { [100] = 1 }))
 check(p.steps[1].kind == "rank" and p.reached == 80, "starts at the cap")
+
+-- rounds when the bags do not hold everything
+do
+  local ctx = ctxOf({ skill = 1, cap = 300, target = 101, recipes = { [1] = { y = 300, x = 310, r = { { 100, 10 } }, learned = true } } }, { [100] = 1 })
+  ctx.slots, ctx.stack = 16, function() return 20 end
+  local x = M.Plan(ctx)
+  check(#x.rounds >= 4 and #x.rounds <= 5, "1000 items in 16 slots: " .. #x.rounds .. " rounds")
+  local sum = 0
+  for i, r in ipairs(x.rounds) do sum = sum + r.buy[1].qty; check(r.buy[1].qty <= 320 and (i == 1 or r.from == x.rounds[i - 1].to), "fits: " .. r.buy[1].qty) end
+  check(sum == 1000, "and all of it is bought: " .. sum)
+  ctx.slots = 100; check(M.Plan(ctx).rounds == nil, "one list when it fits")
+end
+-- bolts for skill and bolts to use become one step
+do
+  local x = M.Plan(ctxOf({ skill = 1, cap = 75, target = 40, recipes = { [1] = { y = 60, x = 70, r = { { 100, 1 } }, out = 200, learned = true },
+    [2] = { need = 5, y = 60, x = 70, r = { { 200, 3 } }, out = 201, fee = 1, trainer = true } } }, { [100] = 5 }, { [201] = 15 }))
+  local n = 0
+  for i, s in ipairs(x.steps) do if s.recipe and s.recipe.id == 1 then n = n + 1 end end
+  check(n <= 1, "never the same recipe twice in a row: " .. n)
+end
 
 -- intermediate: crafted when that is cheaper, otherwise bought
 local function subCase(barPrice, extra)

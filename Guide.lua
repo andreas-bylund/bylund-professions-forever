@@ -112,34 +112,32 @@ local function missing(r, spell, want, need, elsewhere, depth)
   end
 end
 
--- expected number of crafts left, and the number that is enough 9 times out of 10
+-- expected number of crafts left, the number that is enough 9 times out of 10, and how many one click starts: at least the
+-- crafts that are certainly needed, and more as long as the risk of making one too many stays under 10 %. An addon cannot
+-- stop a row of crafts once it has started.
 local function craftsLeft(spell, skill, to)
   local rec = ns.Recipes[spell]
   local m = { y = rec.y, x = rec.x, su = rec.su }
   local e = Model.Expected(m, skill, to)
   local points = math.ceil((to - skill) / (rec.su or 1))
-  return e and math.ceil(e - 1e-9) or points, e and Model.SafeCrafts(m, skill, to, ns.Planner.Confidence()) or points, points
+  return e and math.ceil(e - 1e-9) or points, e and Model.SafeCrafts(m, skill, to, ns.Planner.Confidence()) or points,
+    e and math.max(points, Model.SafeCrafts(m, skill, to, 0.1)) or points
 end
 Guide.CraftsLeft = craftsLeft
 
-local function freeSlots()
-  local ok, n = pcall(function()
-    local sum = 0
-    for bag = 0, 4 do sum = sum + (C_Container.GetContainerNumFreeSlots(bag) or 0) end
-    return sum
-  end)
-  return ok and n or nil
+-- a button that uses an item in the bags. A click on it goes to the game's own secure button (UseButton in UI_Guide.lua),
+-- which cannot be used in combat. At a vendor, using an item sells it.
+local function useButton(id, text)
+  if Live.Count(id) == 0 then return nil end
+  if Buy.AtMerchant() then return { text = L.BTN_CLOSE_VENDOR, on = false } end
+  local fight = InCombatLockdown and InCombatLockdown()
+  return { text = fight and L.BTN_COMBAT or text, on = not fight, item = not fight and id or nil }
 end
 
 function Guide.Clock(s)
   s = math.max(0, math.ceil(s))
   if s >= 3600 then return ("%d:%02d:%02d"):format(math.floor(s / 3600), math.floor(s % 3600 / 60), s % 60) end
   return ("%d:%02d"):format(math.floor(s / 60), s % 60)
-end
--- seconds one craft takes, nil if the game does not say
-function Guide.CastTime(spell)
-  local ok, secs = pcall(function() return C_Spell.GetSpellInfo(spell).castTime / 1000 end)
-  return ok and secs > 0 and secs or nil
 end
 -- while crafting: crafts left with the current one, and seconds left (nil if unknown). GetRemainingRecasts leaves out the
 -- craft in progress.
@@ -179,6 +177,9 @@ local function craftView(r, v, spell, want, safe)
   local function line(text, o) o = o or {}; o.text = text; v.lines[#v.lines + 1] = o end
   if not Live.Known(spell) and not ns.Recipes[spell].auto then line(L.G_NOT_LEARNED:format(recipe(spell)), { warn = true }) return end
   local s, n = nextCraft(r, spell, want)
+  local free = Live.FreeSlots()
+  local out = s and ns.Recipes[s].out
+  if free and out and Live.Stack(out) == 1 then n = math.min(n, math.max(1, free)) end      -- one slot each: not more than fit
   local m = ns.Recipes[s or spell].r
   local lot = s and n or want
   for i = 1, #m, 2 do
@@ -193,7 +194,6 @@ local function craftView(r, v, spell, want, safe)
         if q.met == false and q.name then line(L.G_REQUIRES:format(q.name), { warn = true }) end
       end
     end
-    local free = freeSlots()
     if free == 0 then line(L.G_BAGS, { warn = true }) end
     return
   end
@@ -202,7 +202,7 @@ local function craftView(r, v, spell, want, safe)
   if next(need) then                       -- not even enough for one: buy enough for the whole step
     need = {}
     missing(r, spell, safe, need, {}, 0)
-    for id, q in pairs(need) do Route.Need(r, id, q) end
+    Route.NeedAll(r, need)
     local ids = {}
     for id in pairs(need) do ids[#ids + 1] = id end
     table.sort(ids)
@@ -223,12 +223,18 @@ function Guide.Title(r, st)
   local k = st.k
   if k == "start" then return L.G_START:format(profName(r.prof)), L.BY_TRAINER
   elseif k == "buy" or k == "vendor" then
+    local title, many = k == "buy" and L.G_BUY or L.G_VENDOR, r.rounds and #r.rounds > 1 and st.round
+    if many then
+      local x = r.rounds[many]
+      return L.G_ROUND_TITLE:format(title, many, #r.rounds), L.G_ROUND_SUB:format(x.from, x.to)
+    end
     local n = 0
     for _, e in ipairs(r.shop) do
       if (k == "buy" and e.src == "ah") or (k == "vendor" and e.src == "vendor" and not e.recipe) then n = n + 1 end
     end
-    return k == "buy" and L.G_BUY or L.G_VENDOR, L.G_BUY_SUB:format(n)
+    return title, L.G_BUY_SUB:format(n)
   elseif k == "mail" then return L.G_MAIL, ""
+  elseif k == "sell" then return L.G_SELL, L.G_SELL_SUB
   elseif k == "fetch" then return L.G_FETCH, L.G_FETCH_SUB
   elseif k == "train" then
     local names = {}
@@ -259,7 +265,8 @@ local function shopLines(r, v, want)
 end
 
 function Guide.View(r)
-  local skill = Live.Skill(r.prof) or 0
+  local skill, cap = Live.Skill(r.prof)
+  skill = skill or 0
   local i, st = Route.Current(r)
   local v = { index = i, of = #r.steps, lines = {} }
   local function line(text, o) o = o or {}; o.text = text; v.lines[#v.lines + 1] = o end
@@ -270,6 +277,10 @@ function Guide.View(r)
     return v
   end
   v.title = Guide.Title(r, st)
+  local function roundLine()
+    local x = r.rounds and #r.rounds > 1 and st.round and r.rounds[st.round]
+    if x then line(L.G_ROUND_SUB:format(x.from, x.to), { npc = true }) end
+  end
   local k, groups = st.k, {}
   if k == "start" then
     line(L.STEP_START_SUB)
@@ -283,13 +294,21 @@ function Guide.View(r)
       end
     end
   elseif k == "buy" then
+    roundLine()
     shopLines(r, v, function(e) return e.src == "ah" end)
     v.buy = true
   elseif k == "vendor" then
     line(L.G_VENDOR_ANY)
+    if Live.FreeSlots() == 0 then line(L.G_BAGS, { warn = true }) end
+    roundLine()
     shopLines(r, v, function(e) return e.src == "vendor" and not e.recipe end)
     v.buy = true
+  elseif k == "sell" then
+    for _, e in ipairs((Route.Sellable(r))) do line(L.G_SELL_LINE:format(e.n, item(e.item), ns.Money(e.value)), { item = e.item }) end
+    line(L.G_SELL_KEEP, { npc = true })
+    v.button = { text = L.BTN_NEED_VENDOR, on = false }
   elseif k == "mail" then
+    if Live.FreeSlots() == 0 then line(L.G_BAGS, { warn = true }) end
     for _, e in ipairs(r.shop) do
       local left, got = Route.Mail(e.item), Route.Taken(e.item)
       if left + got > 0 then line(L.G_COUNT:format(got, got + left, item(e.item)), { item = e.item, done = left <= 0 }) end
@@ -306,6 +325,7 @@ function Guide.View(r)
   elseif k == "book" or k == "quest" then
     local rank = Route.Rank(r.prof, st.rank)
     line(rank.book and L.G_BOOK_BUY:format(item(rank.book)) or L.G_QUEST_SUB, { item = rank.book })
+    if rank.book then v.button = useButton(rank.book, L.BTN_USE:format(rank.name)) end
     if (rank.level or 0) > (Live.Level() or 99) then line(L.G_LEVEL:format(rank.level), { warn = true }) end
     if rank.v or rank.t then groups[1] = rank.v or rank.t end
   elseif k == "getrecipe" then
@@ -318,6 +338,7 @@ function Guide.View(r)
     local where = Live.Count(scroll) > 0 and L.G_USE_SUB or Route.InMail(scroll) > 0 and L.G_USE_MAIL
       or Live.Count(scroll, true) > 0 and L.G_USE_BANK or ns.Stash.Count(scroll) > 0 and L.G_USE_ALT:format(ns.Stash.Get(scroll).who[1][1]) or L.G_USE_NONE
     line(where, { item = scroll, warn = where == L.G_USE_NONE })
+    v.button = useButton(scroll, L.BTN_USE:format(recipe(st.spell)))
   elseif k == "sub" then
     local q = ns.Recipes[st.spell].q or 1
     local made = math.max(0, Live.Count(st.item) - (st.base or Live.Count(st.item)))
@@ -325,19 +346,33 @@ function Guide.View(r)
     local left = math.max(1, math.ceil((st.n * q - made) / q))
     craftView(r, v, st.spell, left, left)
   else
-    local e, safe, points = craftsLeft(st.spell, math.max(skill, 1), st.to)
-    local each = Guide.CastTime(st.spell)
-    line(L.G_CRAFT_LINE:format(skill, st.to, e) .. (each and L.G_CRAFT_TIME:format(Guide.Clock(each * e)) or ""), { spell = st.spell })
+    local e, safe, click = craftsLeft(st.spell, math.max(skill, 1), st.to)
+    line(L.G_CRAFT_LINE:format(skill, st.to, e), { spell = st.spell })
+    local p = Model.Chance(ns.Recipes[st.spell], math.max(skill, 1))
+    if p < 1 and p > 0 then line(L.G_CHANCE:format(math.floor(p * 100 + 0.5)), { npc = true }) end
+    if cap and skill >= cap and skill < st.to then line(L.G_CAP:format(cap), { warn = true }) end
     if not ns.Recipes[st.spell].out then line(L.G_ENCHANT_LINE) end
-    -- one click never starts more than is certainly needed: each craft gives at most su points
-    craftView(r, v, st.spell, math.max(1, points), math.max(1, safe))
+    craftView(r, v, st.spell, math.max(1, click), math.max(1, r.rounds and e or safe))
   end
   if #groups > 0 then
     v.npc = Guide.FindNpc(groups)
     if v.npc then line(L.G_WHERE:format(v.npc.name, v.npc.zone, v.npc.x, v.npc.y), { npc = true }) end
   end
+  -- at a vendor, whatever the step is: buy what the list needs, then sell what the route has made. Sell first in the selling
+  -- step and when the bags are full.
+  if Buy.AtMerchant() and not Buy.Pending() then
+    local _, sum, n = Route.Sellable(r)
+    if k ~= "buy" and k ~= "sell" and #Buy.VendorPlan(r.prof) > 0 and not (n > 0 and Live.FreeSlots() == 0) then v.buy, v.button = true, nil
+    else
+      if n > 0 then
+        v.buy = nil
+        v.button = { text = Buy.Selling() and L.BTN_SELLING or L.BTN_SELL:format(n, ns.Money(sum)), on = not Buy.Selling(), click = function() Buy.SellClick(r.prof) end }
+      end
+    end
+  end
   if v.buy and not v.button then
-    local text, on, click, short = Buy.Button(r.prof)
+    local text, on, click, short = Buy.Button(r.prof, k == "buy")
+    v.ah = k == "buy"
     text = short or text
     v.button = { text = text, on = on, click = click }
   end
@@ -346,5 +381,6 @@ end
 
 -- the guide shows a craft as soon as it starts and stops
 local f = CreateFrame("Frame")
+for _, e in ipairs({ "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do pcall(f.RegisterEvent, f, e) end
 for _, e in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_INTERRUPTED" }) do pcall(f.RegisterUnitEvent, f, e, "player") end
 f:SetScript("OnEvent", function() if ns.db then ns:Fire("CraftChanged") end end)

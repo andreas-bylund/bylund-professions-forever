@@ -79,4 +79,4 @@ function UI:FillTooltip(tt)
 end
 
 local function refresh() ns.Debounce("RefreshUI", 0.1, function() if UI.tabs and UI.frame:IsShown() then UI.tabs:Refresh() end end) end
-for _, e in ipairs({ "TestChanged", "PlanChanged", "ScanProgress", "AHChanged", "RouteChanged", "BuyChanged", "GuideShown", "SettingsChanged", "CraftChanged" }) do ns:On(e, refresh) end
+for _, e in ipairs({ "TestChanged", "PlanChanged", "PlanCompared", "ScanProgress", "AHChanged", "RouteChanged", "BuyChanged", "GuideShown", "SettingsChanged", "CraftChanged" }) do ns:On(e, refresh) end

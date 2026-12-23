@@ -42,6 +42,7 @@ function Widget:IsVisible()
   return true
 end
 function Widget:SetSize(w, h) self._w, self._h = w, h end
+function Widget:SetAttribute(k, v) self._attr = self._attr or {}; self._attr[k] = v end
 function Widget:SetWidth(w) self._w = w end
 function Widget:SetHeight(h) self._h = h end
 function Widget:GetWidth() return self._w end

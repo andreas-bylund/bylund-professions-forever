@@ -38,10 +38,11 @@ local DEFAULTS = {
   tab = "plan",
   minimap = { hide = false, angle = 190 },
   -- look, accent: Looks.lua. maxOver: % over the plan that stops a purchase. margin: % certainty per craft step.
-  -- timeCost: silver per craft with "Fewer crafts". debug: shows the Test tab.
+  -- mode: "rounds" = shopping for round skill points at a time, with a margin only where it is cheap / "once" = everything, with the margin.
+  -- timeCost: silver that one craft counts as in the balanced route. debug: shows the Test tab.
   -- vendor: recipes sold by vendors, "worth" / "cheapest" / "never" (Catalog.lua). trip: gold a walk to a vendor counts as.
   settings = { debug = false, look = "auto", accent = "blue", guideScale = 1, guideAlpha = 0.94, reopen = false,
-    maxOver = 10, margin = 90, timeCost = 5, vendor = "worth", trip = 5 },
+    maxOver = 10, mode = "rounds", round = 50, margin = 90, timeCost = 5, vendor = "worth", trip = 5 },
   test = { log = {} },             -- Probe.lua: the lines in the test window, the results and the chosen profession
   market = {},                     -- AH prices per faction, see Prices.lua
   chars = {},                      -- [name] = { plan, routes, mail, active }, see Planner.lua and Route.lua

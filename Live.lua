@@ -43,6 +43,21 @@ function Live.Count(item, bank)
   return ok and type(n) == "number" and n or 0
 end
 
+-- free slots in the ordinary bags (not a herb bag and the like), nil if the game does not say
+function Live.FreeSlots()
+  local ok, n = pcall(function()
+    local sum = 0
+    for bag = 0, 4 do
+      local free, kind = C_Container.GetContainerNumFreeSlots(bag)
+      if (kind or 0) == 0 then sum = sum + (free or 0) end
+    end
+    return sum
+  end)
+  return ok and n or nil
+end
+-- how many of an item fit in one slot
+function Live.Stack(item) return ns.Items[item] and ns.Items[item].st or 1 end
+
 -- the professions Bylund Professions can level: yours first, then the rest in alphabetical order
 function Live.Professions()
   local list = {}

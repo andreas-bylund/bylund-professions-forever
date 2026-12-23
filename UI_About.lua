@@ -18,7 +18,7 @@ function UI_About.Sections()
 
   local S = ns.Skillup
   local rank = S.Rank()
-  local chance = { L.ABOUT_CHANCE, L.ABOUT_MARGIN:format(ns.db.settings.margin),
+  local chance = { L.ABOUT_CHANCE, ns.db.settings.mode == "rounds" and L.ABOUT_ROUNDS or L.ABOUT_MARGIN:format(ns.db.settings.margin),
     rank == nil and L.ABOUT_WO_UNKNOWN or rank == 0 and L.ABOUT_WO_NONE
       or L.ABOUT_WO:format(rank, S.MAX_RANK, math.floor(S.Bonus() * 100 + 0.5)) }
   local n, got, want = 0, 0, 0

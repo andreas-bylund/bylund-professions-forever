@@ -3,6 +3,7 @@ local ADDON, ns = ...
 --   material (commodity): StartCommoditiesPurchase -> COMMODITY_PRICE_UPDATED -> ConfirmCommoditiesPurchase
 --   recipes and other things sold one by one: find the cheapest auction -> PlaceBid at the buyout price
 --   at a vendor: everything on the list that the vendor sells, one click, the price is on the button
+--   selling: what the route has made (Route.Sellable), one click, the sum is on the button
 -- If it costs more than 10 % (db.settings.maxOver) over the plan the purchase stops; the next click accepts the new price.
 local L = ns.L
 local Scan, Prices, Live, Route = ns.Scan, ns.Prices, ns.Live, ns.Route
@@ -244,20 +245,61 @@ function Buy.VendorClick(prof)
   end
   say(L.BUY_VENDOR_DONE:format(ns.Money(total)), "good")
 end
+-- ---------------------------------------------------------------- selling
+local selling
+function Buy.Selling() return selling ~= nil end
+-- enchanted or otherwise changed items are yours, not something the route just made
+local function plain(link) return not (type(link) == "string" and (tonumber(link:match("item:%d+:(%d+)")) or 0) > 0) end
+function Buy.SellClick(prof)
+  local r = Route.Get(prof)
+  if not (merchant and r) or selling then return end
+  local list, sum = Route.Sellable(r)
+  if #list == 0 then return end
+  local quota = {}
+  for _, e in ipairs(list) do quota[e.item] = e.n end
+  local job, sent = {}, {}
+  selling = job
+  -- a few at a time: the server drops some if all are sent at once
+  local function step()
+    if selling ~= job then return end
+    local n = 0
+    for bag = 0, 4 do
+      local ok, slots = pcall(C_Container.GetContainerNumSlots, bag)
+      for slot = 1, ok and slots or 0 do
+        local ok2, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
+        info = ok2 and type(info) == "table" and info or nil
+        local left, key = info and quota[info.itemID], bag * 100 + slot
+        if n < 5 and merchant and left and not sent[key] and not info.isLocked and info.stackCount <= left and plain(info.hyperlink) then
+          sent[key], quota[info.itemID], n = true, left - info.stackCount, n + 1
+          pcall(C_Container.UseContainerItem, bag, slot)
+        end
+      end
+    end
+    if n > 0 and merchant then return C_Timer.After(0.2, step) end
+    selling = nil
+    say(L.SELL_DONE:format(ns.Money(sum)), "good")
+  end
+  step()
+end
+
 ns:On("MERCHANT_SHOW", function() merchant = true; message = nil; ns.Debounce("Merchant", 0.2, function() ns:Fire("BuyChanged") end) end)
 ns:On("MERCHANT_UPDATE", function() ns.Debounce("Merchant", 0.2, function() ns:Fire("BuyChanged") end) end)
-ns:On("MERCHANT_CLOSED", function() merchant = false; ns:Fire("BuyChanged") end)
+ns:On("MERCHANT_CLOSED", function() merchant, selling = false, nil; ns:Fire("BuyChanged") end)
 
 -- ---------------------------------------------------------------- the button (the same in the Plan tab and in the guide)
 -- text, whether it can be pressed, what a click does, a shorter text for the guide box (nil = the same)
-function Buy.Button(prof)
+-- ah = true: the step is about the Auction House, so an open vendor does not matter
+function Buy.Button(prof, ah)
   local c = cur
   if c and c.prof == prof then
     if c.phase == "ready" then return L.BTN_PAY:format(ns.Money(c.total), amount(c.item, c.qty)), true, function() Buy.Click(prof) end, L.BTN_PAY_SHORT:format(ns.Money(c.total)) end
     return c.phase == "paying" and L.BTN_PAYING or L.BTN_ASKING, false
   end
   local list, total = Buy.VendorPlan(prof)
-  if #list > 0 then return L.BTN_VENDOR:format(ns.Money(total)), true, function() Buy.VendorClick(prof) end end
+  if #list > 0 and not ah then
+    return #list == 1 and L.BTN_VENDOR_ONE:format(amount(list[1].item, list[1].count), ns.Money(total)) or L.BTN_VENDOR:format(#list, ns.Money(total)),
+      true, function() Buy.VendorClick(prof) end
+  end
   local left, vendor = Buy.Left(prof, "ah"), Buy.Left(prof, "vendor")
   if #left == 0 then return #vendor > 0 and L.BTN_VENDOR_LEFT or L.BTN_ALL, false end
   if not Scan.AHOpen() then return L.BTN_NEED_AH, false end

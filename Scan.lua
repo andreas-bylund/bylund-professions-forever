@@ -286,18 +286,23 @@ function Scan.Run()
   local function exact(round)
     P.Dirty()
     local res = P.Compute(prof)
-    local list = {}
-    for _, b in ipairs(res.plan and res.plan.safeBuy or {}) do
-      local p = Prices.Get(b.item)
-      if p and not p.ladder and not tried[b.item] then list[#list + 1] = b.item; tried[b.item] = true end
-    end
-    if #list == 0 or round > EXACT_ROUNDS then return stop(nil) end
-    local function one(i)
-      if not list[i] then return exact(round + 1) end
-      setProgress(L.SCAN_EXACT:format(i, #list))
-      Scan.One(j, list[i], j.prices[list[i]] and j.prices[list[i]].key, function() whenReady(j, function() one(i + 1) end) end)
-    end
-    one(1)
+    P.Compare(res, function()              -- exact prices for all three routes, otherwise they are not compared fairly
+      if job ~= j then return end
+      local list = {}
+      for _, plan in pairs(res.alts or { res.plan }) do
+        for _, b in ipairs(plan.safeBuy) do
+          local p = Prices.Get(b.item)
+          if p and not p.ladder and not tried[b.item] then list[#list + 1] = b.item; tried[b.item] = true end
+        end
+      end
+      if #list == 0 or round > EXACT_ROUNDS then return stop(nil) end
+      local function one(i)
+        if not list[i] then return exact(round + 1) end
+        setProgress(L.SCAN_EXACT:format(i, #list))
+        Scan.One(j, list[i], j.prices[list[i]] and j.prices[list[i]].key, function() whenReady(j, function() one(i + 1) end) end)
+      end
+      one(1)
+    end)
   end
 
   whenReady(j, function()

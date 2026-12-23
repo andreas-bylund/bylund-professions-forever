@@ -22,7 +22,45 @@ _G.GetProfessionInfo = function() return "X", 1, W.skill, W.cap, 0, 0, PROF end
 _G.C_Item.GetItemCount = function(id) return W.bag[id] or 0 end
 _G.C_Item.IsItemDataCachedByID = function() return true end
 _G.C_Item.RequestLoadItemDataByID = function() end
-_G.C_Container = { GetContainerNumFreeSlots = function() return 10 end }
+-- five bags with 16 slots. W.bag has the counts, slots where they are; sync makes the slots follow the counts.
+local SLOTS, slots = 80, {}
+local function stackOf(id) return NS.Items[id] and NS.Items[id].st or 1 end
+local function sync()
+  local seen = {}
+  for i = 1, SLOTS do local s = slots[i]; if s then seen[s[1]] = (seen[s[1]] or 0) + s[2] end end
+  for i = SLOTS, 1, -1 do
+    local s = slots[i]
+    local over = s and seen[s[1]] - (W.bag[s[1]] or 0) or 0
+    if over > 0 then
+      local n = math.min(over, s[2])
+      s[2], seen[s[1]] = s[2] - n, seen[s[1]] - n
+      if s[2] == 0 then slots[i] = nil end
+    end
+  end
+  for id, n in pairs(W.bag) do
+    local left = n - (seen[id] or 0)
+    for i = 1, SLOTS do
+      if left <= 0 then break end
+      local s = slots[i]
+      if not s then s = { id, 0 }; slots[i] = s end
+      if s[1] == id and s[2] < stackOf(id) then local k = math.min(left, stackOf(id) - s[2]); s[2] = s[2] + k; left = left - k end
+    end
+    if left > 0 then W.bag[id] = n - left; W.lost = (W.lost or 0) + left end
+  end
+end
+local function freeCount() sync(); local n = 0 for i = 1, SLOTS do if not slots[i] then n = n + 1 end end return n end
+local function room(id) local n = freeCount() * stackOf(id) for i = 1, SLOTS do if slots[i] and slots[i][1] == id then n = n + stackOf(id) - slots[i][2] end end return n end
+_G.C_Container = {
+  GetContainerNumFreeSlots = function(b) sync(); local n = 0 for i = b * 16 + 1, b * 16 + 16 do if not slots[i] then n = n + 1 end end return n, 0 end,
+  GetContainerNumSlots = function() return 16 end,
+  GetContainerItemInfo = function(b, i) sync(); local s = slots[b * 16 + i]; return s and { itemID = s[1], stackCount = s[2], hyperlink = "item:" .. s[1] .. "::::" } or nil end,
+  UseContainerItem = function(b, i)
+    assert(W.open == "vendor", "selling without a vendor"); sync()
+    local s = slots[b * 16 + i]
+    W.gold = W.gold + s[2] * (NS.Items[s[1]].s or 0); W.sold = W.sold or {}; W.sold[s[1]] = (W.sold[s[1]] or 0) + s[2]
+    W.bag[s[1]] = W.bag[s[1]] - s[2]; slots[b * 16 + i] = nil
+    later("BAG_UPDATE_DELAYED")
+  end }
 local function add(id, n) W.bag[id] = (W.bag[id] or 0) + n end
 
 local markup, results, quote, starts, bids = 1, {}, nil, 0, 0
@@ -79,7 +117,7 @@ _G.GetMerchantNumItems = function() return #goods end
 _G.GetMerchantItemID = function(i) return goods[i] end
 _G.GetMerchantItemMaxStack = function() return 20 end
 _G.C_MerchantFrame = { GetItemInfo = function(i) return { price = NS.Items[goods[i]].b or 1, stackCount = 1, numAvailable = -1 } end }
-_G.BuyMerchantItem = function(i, n) assert(clicked and n <= 20); W.gold = W.gold - n * NS.Items[goods[i]].b; add(goods[i], n) end
+_G.BuyMerchantItem = function(i, n) assert(clicked and n <= 20); n = math.min(n, room(goods[i])); W.gold = W.gold - n * NS.Items[goods[i]].b; add(goods[i], n) end
 -- crafting: the random numbers are portable (LCG)
 local seed = 7
 local function rnd() seed = (seed * 16807) % 2147483647; return seed / 2147483647 end
@@ -94,6 +132,7 @@ _G.C_TradeSkillUI = {
     craftClicks = craftClicks + 1
     local r = NS.Recipes[spell]
     for _ = 1, n do
+      if r.out and room(r.out) < (r.q or 1) then W.fullStops = (W.fullStops or 0) + 1 break end
       for i = 1, #r.r, 2 do
         assert((W.bag[r.r[i]] or 0) >= r.r[i + 1], "the button offered more than the bags hold")
         W.bag[r.r[i]] = W.bag[r.r[i]] - r.r[i + 1]
@@ -134,8 +173,10 @@ local function goTo(place)
 end
 local function emptyMail()
   goTo("mail")
-  for id, n in pairs(W.mail) do add(id, n) end
-  W.mail = {}
+  for id, n in pairs(W.mail) do
+    local k = math.min(n, room(id))
+    add(id, k); W.mail[id] = n > k and n - k or nil
+  end
   mock.fire("BAG_UPDATE_DELAYED"); run(0.5)
 end
 
@@ -155,10 +196,17 @@ local function follow(prof, trace)
   local seenStep
   local r = R.Active()
   local seen
+  local at, stay = 0, 0
   for n = 1, 4000 do
     run(0.3)
     local i, st = R.Current(r)
     if not st then return n end
+    if i ~= at or st.k == "craft" then at, stay = i, i ~= at and 0 or stay + 0.2 else stay = stay + 1 end
+    if stay > 60 then
+      print("stuck at", i, st.k, W.skill, ns.Guide.Title(r, st), "free", freeCount(), G.frame.card.button:GetText())
+      for _, l in ipairs(ns.Guide.View(r).lines) do print("   " .. l.text) end
+      return nil
+    end
     local v = ns.Guide.View(r)
     if trace and i ~= seen then seen = i; print(("%2d %s | %s"):format(i, v.title, v.lines[1] and v.lines[1].text or "")) end
     if ns.UI.frame and ns.UI.frame:IsShown() and i ~= seenStep then
@@ -176,6 +224,8 @@ local function follow(prof, trace)
     end
     local b = G.frame.card.button
     local shortage = (st.k == "craft" or st.k == "sub") and v.buy
+    W.last, W.now = W.now, shortage and "short" or st.k
+    if W.now == "mail" or next(W.mail) then W.now = W.last end
     if st.k == "start" then W.skill, W.cap = 1, 75; mock.fire("SKILL_LINES_CHANGED")
       for id, x in pairs(ns.Recipes) do if x.p == prof and x.auto and x.need <= 1 then W.known[id] = true end end
     elseif st.k == "train" then
@@ -188,13 +238,28 @@ local function follow(prof, trace)
     elseif st.k == "use" then
       local s = ns.Recipes[st.spell]
       if (W.bag[s.scroll] or 0) == 0 then print("no scroll", s.n) return nil end
+      if W.open == "vendor" then
+        check(not (v.button and v.button.item) and not (b.secure and b.secure:IsShown()), "never uses a recipe at a vendor: that sells it")
+        goTo(nil)
+      end
+      run(0.5); v = ns.Guide.View(r)
+      check(v.button and v.button.item == s.scroll and b.secure and b.secure:IsShown() and b.secure._attr.item == "item:" .. s.scroll, "the button uses the recipe")
+      W.used = (W.used or 0) + 1
       assert(s.need <= W.skill, "recipe used too early: " .. s.n)
       W.bag[s.scroll] = W.bag[s.scroll] - 1; W.known[st.spell] = true; mock.fire("NEW_RECIPE_LEARNED")
+    elseif st.k == "sell" then
+      goTo("vendor"); W.sells = (W.sells or 0) + 1
+      check(b:GetText():find("^Sell ") and b:IsEnabled(), "the button sells: " .. tostring(b:GetText()))
+      click(b); run(6)
+      check(st.done and select(3, R.Sellable(r)) == 0, "sold")
+    elseif st.k == "craft" and freeCount() == 0 and select(3, R.Sellable(r)) > 0 then
+      goTo("vendor")
+      W.fulls = (W.fulls or 0) + 1; click(b); run(6)
     elseif st.k == "mail" then emptyMail()
     elseif st.k == "vendor" or st.k == "getrecipe" then goTo("vendor"); click(b); mock.fire("BAG_UPDATE_DELAYED")
     elseif st.k == "buy" then goTo("ah"); run(0.5); click(b); run(0.6); click(b); run(0.6)
     elseif shortage then
-      W.shortages = (W.shortages or 0) + 1
+      if W.last ~= "short" then W.shortages = (W.shortages or 0) + 1 end      -- several purchases are one trip
       if #B.Left(prof, "ah") > 0 then goTo("ah"); click(b); run(0.6); click(b); run(0.6) else goTo("vendor"); click(b); mock.fire("BAG_UPDATE_DELAYED") end
     elseif v.button then click(b)
     elseif next(W.mail) then emptyMail()
@@ -203,7 +268,45 @@ local function follow(prof, trace)
   print("never finished")
 end
 
+-- ---------------------------------------------------------------- both ways of shopping, with good and bad luck
+local function leftovers()
+  local sum, made = 0, {}
+  for _, st in ipairs(R.Get(PROF).steps) do if st.spell then made[ns.Recipes[st.spell].out or 0] = true end end
+  for id, n in pairs(W.bag) do
+    local it = ns.Items[id]
+    if n > 0 and it and not made[id] then sum = sum + n * (it.v and it.b or price(id)) end
+  end
+  return sum
+end
+-- Tools/tests/run.py once / rounds: whole routes in one way of shopping
+if PART then
+  local mode, sum, paid = PART, 0, 0
+  ns.db.settings.mode = mode
+  for _, case in ipairs({ { 197, 0.55 }, { 171, 1 }, { 164, 0.8 }, { 202, 1 }, { 165, 1 }, { 185, 1 }, { 129, 1 }, { 165, 1.3 } }) do
+    goTo(nil)
+    PROF, W.up, W.skill, W.cap, W.known, W.bag, W.mail, W.shortages, opened, crafts = case[1], case[2], nil, 75, {}, {}, {}, 0, nil, 0
+    if R.Get(PROF) then R.Drop(PROF) end
+    ns.db.chars[ns.PlayerKey()].mail = {}
+    ns.UI:Show(); ns.Planner.SetProf(PROF); goTo("ah"); run(0.3); click(plan().scan); run(60)
+    click(plan().guide); run(0.3)
+    local ok = R.Active() and R.Active().prof == PROF and follow(PROF)
+    local x = R.Get(PROF)
+    check(ok and W.skill >= x.reached, ("%s, %s, luck %.2f: reached %s of %s"):format(mode, ns.Professions[PROF].n, W.up, tostring(W.skill), tostring(x and x.reached)))
+    check((x.rounds ~= nil or mode == "once") and (x.margin ~= nil) == (mode == "once" and x.rounds ~= nil), "the route remembers how it is bought")
+    check((W.lost or 0) == 0, "everything had room in the bags")
+    local left, trips = leftovers(), W.shortages
+    for _, st in ipairs(x.steps) do if st.k == "buy" then trips = trips + 1 end end
+    sum, paid = sum + left, paid + x.pay
+    print(("%-6s %-14s luck %.2f: skill %d, %d crafts (plan %d), %d steps, left over %s of %s, %d shortages, %d trips, %d times full"):format(mode, ns.Professions[PROF].n, W.up, W.skill or 0, crafts, x.crafts, #x.steps, ns.Money(left), ns.Money(x.pay), W.shortages, trips, W.fulls or 0)); W.fulls = 0
+  end
+  print(("%s: left over %s of %s"):format(mode, ns.Money(sum), ns.Money(paid)))
+  if mode == "rounds" then check(sum < paid * 0.06, "rounds leave little over") end
+  print(("%s: %d passed, %d failed"):format(mode, pass, fail))
+  return fail == 0
+end
+
 -- ---------------------------------------------------------------- Tailoring from unlearned
+ns.db.settings.mode = "once"
 ns.UI:Show(); run(0.3)
 local cards = plan().start.cards
 check(ns.UI_Plan.view == "start" and plan().startPage:IsShown() and not plan().planPage:IsShown() and #cards == 8, "opens on the start page")
@@ -294,18 +397,7 @@ print(("%d rounds, %d craft clicks, %d crafts (plan %d), %d shortages, paid %s (
 run(0.3); check(G.frame.card.title:GetText() == L.G_FINISHED, "says finished")
 G:Hide(); check(not G:IsShown(), "closes")
 
--- ---------------------------------------------------------------- bad luck: the materials run out
-for _, case in ipairs({ { 197, 0.55 }, { 171, 1 }, { 164, 0.8 }, { 202, 1 }, { 165, 1 }, { 185, 1 }, { 129, 1 } }) do
-  goTo(nil)
-  PROF, W.up, W.skill, W.cap, W.known, W.bag, W.mail, W.shortages, opened, crafts = case[1], case[2], nil, 75, {}, {}, {}, 0, nil, 0
-  for _, id in ipairs({ PROF }) do if R.Get(id) then R.Drop(id) end end
-  ns.db.chars[ns.PlayerKey()].mail = {}
-  ns.UI:Show(); ns.Planner.SetProf(PROF); goTo("ah"); run(0.3); click(plan().scan); run(60)
-  click(plan().guide); run(0.3)
-  local ok = R.Active() and R.Active().prof == PROF and follow(PROF)
-  check(ok and W.skill >= R.Get(PROF).reached, ("%s, luck %.2f: reached %s of %s"):format(ns.Professions[PROF].n, W.up, tostring(W.skill), tostring(R.Get(PROF) and R.Get(PROF).reached)))
-  print(("%s: skill %d, %d crafts (plan %d), %d steps, %d trips for more"):format(ns.Professions[PROF].n, W.skill or 0, crafts, R.Get(PROF).crafts, #R.Get(PROF).steps, W.shortages))
-end
+ns.db.settings.mode = "once"
 
 -- enchanting: a recipe without an item is shown in the profession window instead of crafted
 PROF, W.skill, W.cap, W.known = 333, 290, 300, {}
@@ -337,7 +429,7 @@ local rank = 5
 _G.C_Traits = { GetConfigIDByTreeID = function(t) return t == 1187 and 7 end, GetNodeInfo = function(c, n) return c == 7 and n == 110290 and { activeRank = rank } end }
 mock.fire("TRAIT_CONFIG_UPDATED"); run(2)
 local better = ns.Planner.Compute().plan
-check(S.Bonus() == 0.2 and better.crafts < plain.crafts and better.pay < plain.pay, ("perk counted: %d -> %d crafts"):format(plain.crafts, better.crafts))
+check(S.Bonus() == 0.2 and better.pay < plain.pay, ("perk counted: net %d and %d crafts -> %d and %d"):format(plain.net, plain.crafts, better.net, better.crafts))
 local someone
 for id, x in pairs(ns.Recipes) do if x.p == 171 and x.y and x.y < 200 and x.x > 210 then someone = id break end end
 ns.db.skillups = {}
@@ -490,6 +582,86 @@ do
   st.vendor = "worth"; ns.Planner.Dirty()
 end
 
+-- ---------------------------------------------------------------- rounds: leftovers, jumping, crafts per click
+do
+  local st = ns.db.settings
+  st.mode = "rounds"
+  PROF, W.up, W.skill, W.cap, W.known, W.bag, W.mail = 165, 1, 200, 300, {}, {}, {}
+  if R.Get(165) then R.Drop(165) end
+  ns.db.chars[ns.PlayerKey()].mail = {}; ns.Planner.SetProf(165); goTo("ah"); run(0.3); click(plan().scan); run(60)
+  local x = R.Start(165)
+  check(x and #x.rounds == 2 and x.round == 1, "200 to 300 is two rounds: " .. #x.rounds)
+  local first
+  for i, s in ipairs(x.steps) do if s.round == 2 and not first then first = i end end
+  check(x.steps[first].k == "buy" or x.steps[first].k == "vendor", "the second round starts with shopping")
+  local title, sub = ns.Guide.Title(x, x.steps[first])
+  check(title:find("(2 of 2)", 1, true) and sub == L.G_ROUND_SUB:format(x.rounds[2].from, 300), "and says so: " .. title .. ", " .. sub)
+  W.skill = x.rounds[2].from
+  R.Goto(x, first)
+  check(x.round == 2 and #x.shop > 0, "going there makes the list for that round")
+  local e
+  for _, s in ipairs(x.shop) do if not s.recipe then e = s break end end
+  local q, id = e.qty, e.item
+  add(id, 5); local again = R.RoundShop(x, 2)
+  local now = 0
+  for _, s in ipairs(again) do if s.item == id then now = s.qty end end
+  check(now == math.max(0, q - 5), ("leftovers are used first: %d, then %d"):format(q, now))
+  W.skill = 300; check(#R.RoundShop(x, 2) == 0 or R.RoundShop(x, 2)[1].recipe, "nothing to buy when the skill is reached")
+  R.Drop(165)
+
+  local e9, safe, clicks = ns.Guide.CraftsLeft(19075, 285, 294)
+  check(clicks >= 9 and clicks < e9 and e9 < safe, ("leggings 285 to 294: %d per click, %d expected, %d safe"):format(clicks, e9, safe))
+  local early = 0
+  for _ = 1, 2000 do
+    local s, n = 285, 0
+    while s < 294 do n = n + 1; if rnd() < ns.Model.Chance(ns.Recipes[19075], s) then s = s + 1 end end
+    if n < clicks then early = early + 1 end
+  end
+  check(early < 2000 * 0.12, "one click is rarely too many: " .. early / 20 .. " %")
+  print(("leggings 285 to 294: %d per click, %d expected, %d with the margin"):format(clicks, e9, safe))
+
+  -- using a recipe: not in combat
+  local scroll = ns.Recipes[19075].scroll
+  W.bag[scroll] = 1; W.known[19075] = nil; W.skill = 285
+  local fake = { pay = 0, back = 0, crafts = 0, prof = 165, from = 285, target = 300, reached = 300, shop = {}, stock = {}, makers = {}, steps = { { k = "use", spell = 19075 } } }
+  ns.db.chars[ns.PlayerKey()].routes[165] = fake; R.SetActive(165); G:Show(); run(0.5)
+  local b = G.frame.card.button
+  check(b:GetText() == "Learn Heavy Scorpid Leggings" and b.secure:IsShown() and b.secure._template == "SecureActionButtonTemplate" and b.secure._parent == UIParent, "a button that uses the pattern")
+  mock.fire("PLAYER_REGEN_DISABLED"); check(not b.secure:IsShown(), "gone before combat starts")
+  _G.InCombatLockdown = function() return true end
+  run(0.5); check(not b.secure:IsShown() and b:GetText() == L.BTN_COMBAT and not b:IsEnabled(), "and says why")
+  _G.InCombatLockdown = function() return false end
+  mock.fire("PLAYER_REGEN_ENABLED"); run(0.5); check(b.secure:IsShown() and b:IsEnabled(), "back after combat")
+  W.known[19075] = true; mock.fire("NEW_RECIPE_LEARNED"); run(0.5); check(not b.secure:IsShown(), "gone when it is learned")
+  G:Hide(); R.Drop(165); W.bag = {}; st.mode = "once"; goTo(nil)
+end
+
+-- ---------------------------------------------------------------- selling, and an open vendor in the Auction House step
+do
+  local spell                                    -- a trainer recipe whose product takes a slot each
+  for id, x in pairs(ns.Recipes) do if x.p == 197 and x.out and R and ns.Live.Stack(x.out) == 1 and (ns.Prices.Sell(x.out) or 0) > 0 and (not spell or id < spell) then spell = id end end
+  local out, cloth = ns.Recipes[spell].out, 2589
+  PROF, W.skill, W.cap, W.known, W.bag, W.mail, W.sold = 197, 20, 75, { [spell] = true }, {}, {}, {}
+  W.bag[out] = 3                                 -- one of them was yours before
+  local fake = { pay = 0, back = 0, crafts = 0, prof = 197, from = 1, target = 75, reached = 75, stock = {}, makers = {}, own = { [out] = 1 },
+    shop = { { item = cloth, qty = 40, cost = 400, src = "ah", base = 0, peak = 0 }, { item = 2320, qty = 5, cost = 50, src = "vendor", base = 0, peak = 0 } },
+    steps = { { k = "buy" }, { k = "sell" }, { k = "craft", spell = spell, from = 20, to = 60, n = 9 } } }
+  ns.db.chars[ns.PlayerKey()].routes[197] = fake; R.SetActive(197); G:Show(); goTo("vendor"); run(0.5)
+  local b = G.frame.card.button
+  check(b:GetText():find("^Sell 2 "), "buying on the AH: the vendor button never pretends to sell cloth: " .. b:GetText())
+  W.bag[out] = 1; mock.fire("BAG_UPDATE_DELAYED"); run(0.5)
+  check(b:GetText() == L.BTN_NEED_AH and not b:IsEnabled(), "nothing to sell: open the Auction House: " .. b:GetText())
+  W.bag[out] = 3; R.Goto(fake, 2); run(0.5)
+  check(b:GetText():find("^Sell 2 "), "the selling step sells, even if the vendor has something on the list"); click(b); run(1)
+  check(W.sold[out] == 2 and W.bag[out] == 1 and fake.steps[2].done, "sells what the route made and keeps yours")
+  check(b:GetText():find("Buy Coarse Thread x", 1, true), "in the other steps the button says what it buys: " .. b:GetText())
+  goTo(nil); W.cap = 40; W.skill = 40; mock.fire("SKILL_LINES_CHANGED"); run(0.5)
+  local warned
+  for _, l in ipairs(ns.Guide.View(fake).lines) do if l.text == L.G_CAP:format(40) then warned = true end end
+  check(warned, "says when you are at the cap")
+  G:Hide(); R.Drop(197); W.bag = {}
+end
+
 check((W.windowSteps or 0) > 20, "the window followed the guide: " .. tostring(W.windowSteps))
 
 -- About
@@ -500,11 +672,11 @@ print(about.texts[1]:GetText() .. "\n" .. about.texts[3]:GetText())
 ns.UI.tabs:Show("plan")
 PROF, W.skill = 333, 290; ns.Planner.SetProf(333); goTo("ah"); R.Start(333)
 -- New plan: everything goes back to the start
-ns.Planner.State().targets[333] = 295; ns.Planner.State().fewer = true
+ns.Planner.State().targets[333] = 295; ns.Planner.State().style = "fastest"
 ns.Planner.State().blocked[333] = { [next(ns.Recipes)] = true }
 ns.UI.tabs:Show("plan"); G:Show(); run(0.3); click(plan().new); run(0.3)
 local st = ns.Planner.State()
-check(not R.Get(333) and not G:IsShown() and not st.fewer and not st.targets[333] and not st.blocked[333], "New plan resets the choices")
+check(not R.Get(333) and not G:IsShown() and not st.style and not st.targets[333] and not st.blocked[333], "New plan resets the choices")
 check(ns.UI_Plan.view == "start" and plan().startPage:IsShown(), "New plan goes to the start page")
 for _, c in ipairs(plan().start.cards) do if c.prof == 333 then click(c) break end end
 run(0.3)

@@ -67,6 +67,8 @@ mock.fire("ADDON_LOADED", "BylundProfessions"); mock.fire("PLAYER_LOGIN")
 check(BylundProfessionsDB.version == 3 and BylundProfessionsDB.chars.old == nil, "old beta data is replaced")
 check(ns.minimap and not (ns.UI.frame and ns.UI.frame:IsShown()), "window does not open by itself")
 ns.db.settings.debug = true
+check(ns.db.settings.mode == "rounds" and ns.db.settings.round == 50, "shopping in rounds is the default")
+ns.db.settings.mode = "once"
 ns.UI_Plan.view = "plan"
 ns.UI:Toggle()
 check(ns.UI.frame:IsShown(), "window opens")
@@ -144,7 +146,7 @@ check(not ns.Scan.Busy() and ns.Scan.Failed() == nil, "scan finished: " .. tostr
 local res = ns.Planner.Compute()
 check(res.state == "ok" and res.plan.reached == 300 and res.rough == 0, "route to 300 with exact prices, rough " .. tostring(res.rough))
 check(#bids == oldBuyCount, "scanning buys nothing")
-check(p.sum:IsShown() and p.sum.line:GetText():find(ns.Money(res.plan.pay), 1, true) and p.sum.net:GetText() == ns.Money(res.plan.pay - res.plan.back), "totals shown")
+check(p.sum:IsShown() and p.sum.line:GetText():find(ns.Money(res.plan.pay), 1, true) and p.styles[2].badge:GetText() == ns.Money(res.plan.pay - res.plan.back) and p.styles[2]:IsShown(), "totals shown")
 local total = 0
 for _, e in ipairs(res.shop) do total = total + e.cost; check(e.cost and e.qty > 0 and e.item, "shop row complete") end
 check(math.abs(total + (res.plan.rankCost) + (function() local f = 0 for _, st in ipairs(res.plan.steps) do
@@ -159,7 +161,15 @@ for i = 1, 6 do if p.route.rows[i] and p.route.rows[i]:IsShown() then print(p.ro
 for i = 1, 4 do if p.shop.rows[i] and p.shop.rows[i]:IsShown() then print(p.shop.rows[i].title:GetText() .. " | " .. p.shop.rows[i].sub:GetText() .. " | " .. p.shop.rows[i].badge:GetText()) end end
 
 -- the target: the slider and the box
-p.slider:GetScript("OnValueChanged")(p.slider, 120, true); run(1)
+do
+  local n, real = 0, ns.Model.Plan
+  ns.Model.Plan = function(...) n = n + 1; return real(...) end
+  for v = 299, 120, -1 do p.slider:GetScript("OnValueChanged")(p.slider, v, true); mock.advance(0.02) end
+  check(n == 0 and p.box:GetText() == "120" and p.sum:GetAlpha() < 1, "dragging only moves the number: " .. n .. " calculations")
+  p.slider:GetScript("OnMouseUp")(p.slider); run(1)
+  check(n == 3 and p.sum:GetAlpha() == 1, "one calculation per route when you let go: " .. n)
+  ns.Model.Plan = real
+end
 check(ns.Planner.Compute().target == 120 and ns.Planner.Compute().plan.reached == 120 and p.box:GetText() == "120", "slider sets the goal")
 p.slider:GetScript("OnValueChanged")(p.slider, 290, false); run(1)
 check(ns.Planner.Compute().target == 120, "the addon moving the slider is not a choice")
@@ -183,19 +193,71 @@ local after = ns.Planner.Compute()
 local used = false
 for _, st in ipairs(after.plan.steps) do if st.recipe and st.recipe.id == pick.id then used = true end end
 check(not used and after.plan.net >= before.plan.net - 100, "blocked recipe is gone and the route is not cheaper")
-check(p.options:GetText() == "Options (1)", "shows that something is chosen: " .. p.options:GetText())
+check(p.options:GetText() == "Options (2)", "shows that something is chosen: " .. p.options:GetText())
 p.options:GetScript("OnClick")(p.options); check(ns.W.IsPopupShown(), "the options open"); ns.W.ClosePopup()
 local listed; for _, e in ipairs((p.Options())) do if e.text == pick.name and e.onClick then listed = true end end
 check(listed, "left out recipes are in the options")
 ns.Planner.UnblockAll(197); run(0.3)
-check(p.options:GetText() == "Options" and math.abs(ns.Planner.Compute().plan.net - before.plan.net) < 1, "unblocking gives the same route back")
+check(p.options:GetText() == "Options (1)" and math.abs(ns.Planner.Compute().plan.net - before.plan.net) < 1, "unblocking gives the same route back")
 
--- fewer crafts
-local n0 = ns.Planner.Compute().plan
-ns.Planner.SetFewer(true); run(0.3)
-local n1 = ns.Planner.Compute().plan
-check(n1.crafts <= n0.crafts and n1.net >= n0.net - 100, "fewer crafts: " .. n0.crafts .. " -> " .. n1.crafts)
-ns.Planner.SetFewer(false)
+-- shopping in rounds
+do
+  local all = ns.Planner.Compute()
+  ns.db.settings.mode = "rounds"; ns.Planner.Dirty(); ns.Planner.SetTarget(300); run(0.3)
+  local rs = ns.Planner.Compute()
+  local list = rs.plan.rounds
+  check(#list >= 4 and list[1].from == 60 and list[#list].to == 300, "rounds cover the route: " .. #list)
+  for i, x in ipairs(list) do
+    check(i == 1 or x.from == list[i - 1].to, "rounds follow each other")
+    check(x.to - x.from >= 25 and x.to - x.from <= 76, "a round is about 50 points: " .. x.to - x.from)
+  end
+  for _, st in ipairs(rs.plan.steps) do
+    local x = list[st.round]
+    check(x and (st.kind ~= "craft" or (st.from >= x.from and st.to <= x.to)), "every step is inside its round")
+  end
+  check(rs.shopTotal < rs.plan.pay / 2, "the first list is only a part")
+  check(p.shopNote:GetText():find("Round 1 of " .. #list, 1, true), "says which round: " .. p.shopNote:GetText())
+  local more
+  for _, e in ipairs(p.shop.entries) do if e.more then more = e end end
+  check(more and more.at == list[2].from and more.more == #list - 1, "says that more is coming")
+  ns.db.settings.mode = "once"; ns.Planner.Dirty(); ns.Planner.SetTarget(200); run(0.3)
+  check(ns.Planner.Compute().plan.rounds == nil and math.abs(ns.Planner.Compute().plan.net - all.plan.net) < 1, "all at once as before")
+end
+
+-- the three routes
+do
+  local P = ns.Planner
+  check(P.Style() == "balanced", "balanced is the standard")
+  P.Dirty(); run(0.3); p.Refresh()
+  check(p.styles[1].sub:GetText() == ns.L.STYLE_WAIT and p.styles[2].sub:GetText() ~= ns.L.STYLE_WAIT, "the chosen route is there at once, the others follow")
+  -- a clock that runs: the work is spread over many frames
+  local ms, frames, tick = 0, 0, C_Timer.After
+  _G.debugprofilestop = function() ms = ms + 0.5; return ms end
+  C_Timer.After = function(s, fn) if s == 0 then frames = frames + 1 end return tick(s, fn) end
+  P.Dirty(); local rs = P.Compute(); P.Compare(rs)
+  for _ = 1, 5000 do if rs.alts then break end mock.advance(0.02) end
+  C_Timer.After, _G.debugprofilestop = tick, nil
+  local a, asked = rs.alts, 0
+  P.Compare(rs, function() asked = asked + 1 end)
+  local gone = {}; for k, v in pairs(rs) do gone[k] = v end; gone.alts, gone.waiting = nil, nil      -- replaced while it works
+  P.Compare(gone, function() asked = asked + 1 end); run(0.2)
+  check(asked == 2 and gone.alts == nil, "whoever waits for the comparison always gets an answer")
+  check(a and frames > 10, "worked out in small parts: " .. frames)
+  check(a.cheapest.net <= a.balanced.net and a.cheapest.net <= a.fastest.net, "cheapest costs the least")
+  check(P.Effort(a.fastest) <= P.Effort(a.balanced) and P.Effort(a.fastest) <= P.Effort(a.cheapest), "fastest is the least work")
+  print(("three routes: %s %d crafts, %s %d crafts, %s %d crafts"):format(ns.Money(a.cheapest.net), a.cheapest.crafts, ns.Money(a.balanced.net), a.balanced.crafts, ns.Money(a.fastest.net), a.fastest.crafts))
+  run(0.5); p.Refresh()
+  for i, k in ipairs(P.STYLES) do
+    check(p.styles[i].badge:GetText() == ns.Money(a[k].net) and p.styles[i].sub:GetText():find(a[k].crafts .. " crafts", 1, true), "card " .. k)
+  end
+  local n, real = 0, ns.Model.Plan
+  ns.Model.Plan = function(...) n = n + 1; return real(...) end
+  mock.click(p.styles[1]); mock.advance(0.3)
+  check(n == 0 and P.Style() == "cheapest" and P.Compute().plan == a.cheapest and p.sum.line:GetText():find(ns.Money(a.cheapest.pay), 1, true), "a click changes the route at once")
+  ns.Model.Plan = real
+  P.SetStyle("balanced"); P.Dirty(); run(0.3)
+  check(P.Style() == "balanced" and P.State().style == nil, "and back")
+end
 
 -- too few for sale
 local mat = ns.Planner.Compute().plan.safeBuy
