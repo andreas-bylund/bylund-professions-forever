@@ -1,0 +1,52 @@
+## Interface: 16001
+## Title: Bylund Professions
+## Notes: Level a profession the cheapest way: scan, plan, buy, and follow the guide. /bprof
+## Author: Andreas Bylund
+## Version: 2.7.5
+## X-License: GPL-3.0-or-later
+## X-Category: Professions
+## X-Website: https://bylundgg.com/addons/bylund-professions
+## X-Discord: https://discord.gg/jhtQpjRaYW
+## SavedVariables: BylundProfessionsDB
+## IconTexture: Interface\Icons\INV_Hammer_20
+
+Libs\BylundUI\Theme.lua
+Libs\BylundUI\Skin.lua
+Libs\BylundUI\SuiteSkin.lua
+Libs\BylundUI\FlatSkin.lua
+Libs\BylundUI\Base.lua
+Libs\BylundUI\Util.lua
+Libs\BylundUI\Buttons.lua
+Libs\BylundUI\Window.lua
+Libs\BylundUI\Lists.lua
+Libs\BylundUI\Table.lua
+Libs\BylundUI\Popup.lua
+Libs\BylundUI\Dialogs.lua
+Libs\BylundUI\Minimap.lua
+
+Data\Recipes.lua
+Data\Items.lua
+Data\Npcs.lua
+Locale.lua
+Core.lua
+Looks.lua
+Model.lua
+Catalog.lua
+Live.lua
+Prices.lua
+Skillup.lua
+Stash.lua
+Planner.lua
+Scan.lua
+Route.lua
+Buy.lua
+Guide.lua
+Probe.lua
+UI_Start.lua
+UI_Run.lua
+UI_Plan.lua
+UI_Guide.lua
+UI_About.lua
+UI_Settings.lua
+UI_Test.lua
+UI_Shell.lua
