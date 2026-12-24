@@ -2,6 +2,11 @@
 
 The version is the `## Version` field in `BylundProfessions.toc`.
 
+## 2.8.1 - 2026-12-24
+
+- With a vendor open, the craft button no longer turns into a sell or buy button while you craft. Selling is offered in the
+  selling step, and between crafts only when your bags are full.
+
 ## 2.8.0 - 2026-12-23
 
 - Shopping in rounds, the new standard: buy for about 50 skill points at a time instead of everything at once. Leftovers are

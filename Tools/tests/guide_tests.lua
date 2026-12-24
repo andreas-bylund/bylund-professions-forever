@@ -248,7 +248,7 @@ local function follow(prof, trace)
       assert(s.need <= W.skill, "recipe used too early: " .. s.n)
       W.bag[s.scroll] = W.bag[s.scroll] - 1; W.known[st.spell] = true; mock.fire("NEW_RECIPE_LEARNED")
     elseif st.k == "sell" then
-      goTo("vendor"); W.sells = (W.sells or 0) + 1
+      goTo("vendor"); run(0.3); W.sells = (W.sells or 0) + 1   -- the button is redrawn within 0.1 s
       check(b:GetText():find("^Sell ") and b:IsEnabled(), "the button sells: " .. tostring(b:GetText()))
       click(b); run(6)
       check(st.done and select(3, R.Sellable(r)) == 0, "sold")
@@ -655,6 +655,28 @@ do
   check(b:GetText():find("^Sell 2 "), "the selling step sells, even if the vendor has something on the list"); click(b); run(1)
   check(W.sold[out] == 2 and W.bag[out] == 1 and fake.steps[2].done, "sells what the route made and keeps yours")
   check(b:GetText():find("Buy Coarse Thread x", 1, true), "in the other steps the button says what it buys: " .. b:GetText())
+  do                                             -- crafting with a vendor open: the button stays on the craft
+    local T, old, shop, queued, from = C_TradeSkillUI, C_TradeSkillUI.GetRemainingRecasts, fake.shop, 0, nil
+    T.GetRemainingRecasts = function() return queued end
+    _G.UnitCastingInfo = function() if from then return "x", "x", 1, from * 1000, (from + 3) * 1000, true, "id", false, 1 end end
+    opened = 197
+    local m = ns.Recipes[spell].r
+    for i = 1, #m, 2 do W.bag[m[i]] = m[i + 1] * 60 end
+    local function text() mock.fire("BAG_UPDATE_DELAYED"); run(0.5); return b:GetText() end
+    fake.shop = {}; W.bag[out] = 2
+    check(select(3, R.Sellable(fake)) == 1 and text():find("^Craft "), "one made, room in the bags: craft, not sell: " .. text())
+    queued, from = 23, GetTime()
+    check(text():find("^Crafting, 24 left"), "while crafting the button says so: " .. text())
+    fake.shop = shop
+    check(text():find("^Crafting, 24 left"), "and does not turn into a buy button: " .. text())
+    fake.shop = {}; queued, from = 0, nil
+    local free = ns.Live.FreeSlots; ns.Live.FreeSlots = function() return 0 end
+    check(text():find("^Sell 1 "), "full bags: sell: " .. text())
+    queued, from = 23, GetTime()
+    check(text():find("^Crafting, 24 left"), "full bags, but still crafting: " .. text())
+    ns.Live.FreeSlots, T.GetRemainingRecasts, _G.UnitCastingInfo, fake.shop = free, old, nil, shop
+    W.bag = { [out] = 1 }; mock.fire("BAG_UPDATE_DELAYED"); run(0.5)
+  end
   goTo(nil); W.cap = 40; W.skill = 40; mock.fire("SKILL_LINES_CHANGED"); run(0.5)
   local warned
   for _, l in ipairs(ns.Guide.View(fake).lines) do if l.text == L.G_CAP:format(40) then warned = true end end

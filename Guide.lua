@@ -359,9 +359,12 @@ function Guide.View(r)
     if v.npc then line(L.G_WHERE:format(v.npc.name, v.npc.zone, v.npc.x, v.npc.y), { npc = true }) end
   end
   -- at a vendor, whatever the step is: buy what the list needs, then sell what the route has made. Sell first in the selling
-  -- step and when the bags are full.
-  if Buy.AtMerchant() and not Buy.Pending() then
+  -- step and when the bags are full. The button never changes while you craft, and a craft that can start is not replaced by
+  -- selling as long as there is room.
+  local crafting = k == "craft" or k == "sub"
+  if Buy.AtMerchant() and not Buy.Pending() and not (crafting and v.button and Guide.Casting()) then
     local _, sum, n = Route.Sellable(r)
+    if crafting and v.button and Live.FreeSlots() ~= 0 then n = 0 end
     if k ~= "buy" and k ~= "sell" and #Buy.VendorPlan(r.prof) > 0 and not (n > 0 and Live.FreeSlots() == 0) then v.buy, v.button = true, nil
     else
       if n > 0 then

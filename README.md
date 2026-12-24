@@ -82,8 +82,8 @@ how many points a round is, from 10 to 100. **All at once** fits when you want t
 
 ## Selling what you make
 
-After each round the guide has a step for selling what you have made, and at any vendor the button in the guide sells it with
-one click. It only sells what the route has made, never something you had before or something a later step needs. To keep
+After each round the guide has a step for selling what you have made: open any vendor and the button in the guide sells it with
+one click. If your bags fill up while you craft, you can sell at a vendor right away. It only sells what the route has made, never something you had before or something a later step needs. To keep
 the items or put them on the auction house, click the next step instead.
 
 ## Yellow and green recipes
